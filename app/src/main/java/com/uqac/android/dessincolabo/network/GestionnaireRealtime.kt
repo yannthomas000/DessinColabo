@@ -1,8 +1,10 @@
 package com.uqac.android.dessincolabo
 
 import android.util.Log
+import com.uqac.android.dessincolabo.data.PaquetStatutSauvegarde
 import com.uqac.android.dessincolabo.data.PaquetTraitDirect
 import com.uqac.android.dessincolabo.network.SupabaseManager
+import io.github.jan.supabase.realtime.Realtime
 import io.github.jan.supabase.realtime.RealtimeChannel
 import io.github.jan.supabase.realtime.broadcast
 import io.github.jan.supabase.realtime.broadcastFlow
@@ -19,17 +21,16 @@ class GestionnaireRealtime(
     private val nomTableau: String,
     private val monUtilisateurId: String,
     private val scope: CoroutineScope,
-    private val onPaquetRecu: (PaquetTraitDirect) -> Unit
+    private val onPaquetRecu: (PaquetTraitDirect) -> Unit,
+    private val onStatutSauvegardeRecu: (Boolean) -> Unit
 ) {
     private var canal: RealtimeChannel? = null
 
     suspend fun connecter() {
         val nomCanal = "tableau_$tableauId"
-        Log.d("RealtimeTableau", "1. Initialisation du canal $nomCanal...")
-
-        // Démarrer explicitement la connexion WebSocket globale si elle n'est pas ouverte
-        SupabaseManager.client.realtime.connect()
-        Log.d("RealtimeTableau", "2. WebSocket global connecté")
+        if (SupabaseManager.client.realtime.status.value != Realtime.Status.CONNECTED) {
+            SupabaseManager.client.realtime.connect()
+        }
 
         val nouveauCanal = SupabaseManager.client.channel(nomCanal) {
             broadcast {
@@ -38,13 +39,9 @@ class GestionnaireRealtime(
             }
         }
 
-        // Écouter les paquets entrants avant de souscrire
+        // 1. Écoute des traits en direct
         nouveauCanal.broadcastFlow<PaquetTraitDirect>(event = "trait_direct")
             .onEach { paquet ->
-                Log.d(
-                    "RealtimeTableau",
-                    "REÇU sur '$nomTableau' -> trait=${paquet.traitId}, auteur=${paquet.auteurId}, points=${paquet.points.size}"
-                )
                 if (paquet.auteurId != monUtilisateurId) {
                     withContext(Dispatchers.Main) {
                         onPaquetRecu(paquet)
@@ -53,34 +50,38 @@ class GestionnaireRealtime(
             }
             .launchIn(scope)
 
-        Log.d("RealtimeTableau", "3. Souscription au canal $nomCanal...")
+        // 2. Écoute du statut de sauvegarde globale ("À jour" / "Non enregistré")
+        nouveauCanal.broadcastFlow<PaquetStatutSauvegarde>(event = "etat_sauvegarde")
+            .onEach { statut ->
+                if (statut.auteurId != monUtilisateurId) {
+                    withContext(Dispatchers.Main) {
+                        onStatutSauvegardeRecu(statut.estAJour)
+                    }
+                }
+            }
+            .launchIn(scope)
+
         nouveauCanal.subscribe()
         canal = nouveauCanal
-        Log.i("RealtimeTableau", "4. CONNECTÉ au tableau '$nomTableau' (canal=$nomCanal)")
+        Log.i("RealtimeTableau", "CONNECTÉ au tableau '$nomTableau' (canal=$nomCanal)")
     }
 
     suspend fun envoyerPaquet(paquet: PaquetTraitDirect) {
-        val c = canal
-        if (c == null) {
-            Log.w("RealtimeTableau", "ENVOI ANNULÉ sur '$nomTableau' : canal pas encore initialisé")
-            return
-        }
+        canal?.broadcast(event = "trait_direct", message = paquet)
+    }
+
+    suspend fun diffuserStatutSauvegarde(estAJour: Boolean) {
         try {
-            c.broadcast(
-                event = "trait_direct",
-                message = paquet
-            )
-            Log.d(
-                "RealtimeTableau",
-                "ENVOYÉ sur '$nomTableau' (id=$tableauId) -> ${paquet.points.size} points"
+            canal?.broadcast(
+                event = "etat_sauvegarde",
+                message = PaquetStatutSauvegarde(auteurId = monUtilisateurId, estAJour = estAJour)
             )
         } catch (e: Exception) {
-            Log.e("RealtimeTableau", "ERREUR D'ENVOI sur '$nomTableau'", e)
+            Log.e("RealtimeTableau", "Erreur diffusion statut sauvegarde", e)
         }
     }
 
     suspend fun deconnecter() {
-        Log.d("RealtimeTableau", "Déconnexion du tableau '$nomTableau'")
         canal?.unsubscribe()
         canal = null
     }

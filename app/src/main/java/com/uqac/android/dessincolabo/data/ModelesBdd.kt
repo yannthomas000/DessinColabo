@@ -1,0 +1,52 @@
+package com.uqac.android.dessincolabo.data
+
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+@OptIn(ExperimentalSerializationApi::class)
+@Serializable
+data class ElementTableauBdd(
+    val id: String? = null,
+    @SerialName("tableau_id") val tableauId: String,
+    @SerialName("auteur_id") val auteurId: String?,
+    @SerialName("type_element") val typeElement: String,
+    @EncodeDefault @SerialName("couleur_hex") val couleurHex: String = "#000000",
+    @EncodeDefault val epaisseur: Float = 8.0f,
+    @EncodeDefault @SerialName("z_index") val zIndex: Int = 0,
+    val proprietes: ProprietesTraitBdd
+)
+
+@Serializable
+data class ProprietesTraitBdd(
+    val points: List<List<Float>>
+)
+
+@Serializable
+data class PaquetStatutSauvegarde(
+    val auteurId: String,
+    val estAJour: Boolean
+)
+
+@Serializable
+data class TableauBdd(
+    val id: String? = null,
+    val nom: String,
+    @SerialName("createur_id") val createurId: String? = null,
+    @SerialName("couleur_apercu") val couleurApercu: String = "#4F46E5",
+    @SerialName("modifie_le") val modifieLe: String? = null
+)
+
+@Serializable
+data class ProfilUtilisateurBdd(
+    val id: String,
+    val email: String
+)
+
+@Serializable
+data class CollaborateurTableauBdd(
+    @SerialName("tableau_id") val tableauId: String,
+    @SerialName("utilisateur_id") val utilisateurId: String,
+    val role: String = "editeur"
+)

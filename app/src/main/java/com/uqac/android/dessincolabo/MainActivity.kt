@@ -21,7 +21,7 @@ import com.uqac.android.dessincolabo.network.SupabaseManager
 import com.uqac.android.dessincolabo.ui.EcranTableau
 import com.uqac.android.dessincolabo.ui.ecrans.EcranAccueil
 import com.uqac.android.dessincolabo.ui.ecrans.EcranConnexion
-import com.uqac.android.dessincolabo.data.TableauApercu
+import com.uqac.android.dessincolabo.ui.ecrans.TableauApercu
 import io.github.jan.supabase.auth.auth
 import io.github.jan.supabase.auth.status.SessionStatus
 import kotlinx.coroutines.launch
