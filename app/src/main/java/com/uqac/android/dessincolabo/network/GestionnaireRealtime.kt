@@ -1,4 +1,4 @@
-package com.uqac.android.dessincolabo
+package com.uqac.android.dessincolabo.network
 
 import android.util.Log
 import com.uqac.android.dessincolabo.data.PaquetStatutSauvegarde

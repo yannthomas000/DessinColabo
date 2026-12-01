@@ -1,6 +1,5 @@
 package com.uqac.android.dessincolabo.ui.ecrans
 
-import android.util.Log
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -17,7 +16,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -30,12 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.graphics.toColorInt
-import com.uqac.android.dessincolabo.data.TableauBdd
-import com.uqac.android.dessincolabo.network.SupabaseManager
-import io.github.jan.supabase.postgrest.from
-import io.github.jan.supabase.postgrest.query.Order
-import kotlinx.coroutines.launch
+import com.uqac.android.dessincolabo.ui.viewmodel.AccueilViewModel
 
 data class TableauApercu(
     val id: String,
@@ -48,56 +42,9 @@ data class TableauApercu(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EcranAccueil(
-    onDeconnexion: () -> Unit,
+    viewModel: AccueilViewModel,
     onOuvrirTableau: (TableauApercu) -> Unit
 ) {
-    val scope = rememberCoroutineScope()
-    val tableaux = remember { mutableStateListOf<TableauApercu>() }
-    var chargement by remember { mutableStateOf(true) }
-    var afficherDialogueCreation by remember { mutableStateOf(false) }
-    var nouveauNomTableau by remember { mutableStateOf("") }
-    var creationEnCours by remember { mutableStateOf(false) }
-
-    fun chargerTableaux() {
-        chargement = true
-        scope.launch {
-            try {
-                val resultats = SupabaseManager.client.from("tableaux")
-                    .select {
-                        order("modifie_le", Order.DESCENDING)
-                    }
-                    .decodeList<TableauBdd>()
-
-                tableaux.clear()
-                resultats.forEach { t ->
-                    val idValide = t.id ?: return@forEach
-                    val couleur = try {
-                        Color(t.couleurApercu.toColorInt())
-                    } catch (_: Exception) {
-                        Color(0xFF4F46E5)
-                    }
-                    tableaux.add(
-                        TableauApercu(
-                            id = idValide,
-                            nom = t.nom,
-                            derniereModif = t.modifieLe?.take(10) ?: "Récent",
-                            couleursUtilisateurs = listOf(couleur),
-                            couleurTraitApercu = couleur
-                        )
-                    )
-                }
-            } catch (e: Exception) {
-                Log.e("EcranAccueil", "Erreur chargement des tableaux", e)
-            } finally {
-                chargement = false
-            }
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        chargerTableaux()
-    }
-
     Scaffold(
         topBar = {
             TopAppBar(
@@ -108,13 +55,13 @@ fun EcranAccueil(
                     )
                 },
                 actions = {
-                    IconButton(onClick = { chargerTableaux() }) {
+                    IconButton(onClick = viewModel::chargerTableaux) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
                             contentDescription = "Actualiser"
                         )
                     }
-                    IconButton(onClick = onDeconnexion) {
+                    IconButton(onClick = viewModel::deconnecter) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ExitToApp,
                             contentDescription = "Se déconnecter"
@@ -125,10 +72,7 @@ fun EcranAccueil(
         },
         floatingActionButton = {
             ExtendedFloatingActionButton(
-                onClick = {
-                    nouveauNomTableau = ""
-                    afficherDialogueCreation = true
-                },
+                onClick = viewModel::ouvrirDialogueCreation,
                 icon = { Icon(Icons.Default.Add, contentDescription = null) },
                 text = { Text("Nouveau tableau") },
                 containerColor = MaterialTheme.colorScheme.primary,
@@ -142,10 +86,10 @@ fun EcranAccueil(
                 .padding(paddingValues)
         ) {
             when {
-                chargement -> {
+                viewModel.chargement -> {
                     CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
                 }
-                tableaux.isEmpty() -> {
+                viewModel.tableaux.isEmpty() -> {
                     Text(
                         text = "Aucun tableau. Clique sur « Nouveau tableau » pour commencer.",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -167,7 +111,7 @@ fun EcranAccueil(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(tableaux, key = { it.id }) { tableau ->
+                        items(viewModel.tableaux, key = { it.id }) { tableau ->
                             CarteTableau(
                                 tableau = tableau,
                                 onClick = { onOuvrirTableau(tableau) }
@@ -179,15 +123,14 @@ fun EcranAccueil(
         }
     }
 
-    // Boîte de dialogue pour créer un vrai tableau dans PostgreSQL
-    if (afficherDialogueCreation) {
+    if (viewModel.afficherDialogueCreation) {
         AlertDialog(
-            onDismissRequest = { if (!creationEnCours) afficherDialogueCreation = false },
+            onDismissRequest = viewModel::fermerDialogueCreation,
             title = { Text("Nouveau tableau collaboratif") },
             text = {
                 OutlinedTextField(
-                    value = nouveauNomTableau,
-                    onValueChange = { nouveauNomTableau = it },
+                    value = viewModel.nouveauNomTableau,
+                    onValueChange = viewModel::onNomTableauChange,
                     label = { Text("Nom du tableau") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -195,47 +138,16 @@ fun EcranAccueil(
             },
             confirmButton = {
                 Button(
-                    enabled = nouveauNomTableau.isNotBlank() && !creationEnCours,
-                    onClick = {
-                        creationEnCours = true
-                        scope.launch {
-                            try {
-                                val cree = SupabaseManager.client.from("tableaux")
-                                    .insert(TableauBdd(nom = nouveauNomTableau.trim())) {
-                                        select()
-                                    }
-                                    .decodeSingle<TableauBdd>()
-
-                                afficherDialogueCreation = false
-                                chargerTableaux()
-
-                                // Ouvre directement le tableau fraîchement créé
-                                cree.id?.let { uuid ->
-                                    onOuvrirTableau(
-                                        TableauApercu(
-                                            id = uuid,
-                                            nom = cree.nom,
-                                            derniereModif = "À l'instant",
-                                            couleursUtilisateurs = listOf(Color(0xFF4F46E5)),
-                                            couleurTraitApercu = Color(0xFF4F46E5)
-                                        )
-                                    )
-                                }
-                            } catch (e: Exception) {
-                                Log.e("EcranAccueil", "Erreur création tableau", e)
-                            } finally {
-                                creationEnCours = false
-                            }
-                        }
-                    }
+                    enabled = viewModel.nouveauNomTableau.isNotBlank() && !viewModel.creationEnCours,
+                    onClick = { viewModel.creerTableau(onOuvrirTableau) }
                 ) {
-                    Text(if (creationEnCours) "Création..." else "Créer")
+                    Text(if (viewModel.creationEnCours) "Création..." else "Créer")
                 }
             },
             dismissButton = {
                 TextButton(
-                    enabled = !creationEnCours,
-                    onClick = { afficherDialogueCreation = false }
+                    enabled = !viewModel.creationEnCours,
+                    onClick = viewModel::fermerDialogueCreation
                 ) {
                     Text("Annuler")
                 }
@@ -253,9 +165,7 @@ fun CarteTableau(
     Card(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surface
-        ),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
         modifier = modifier.fillMaxWidth()
