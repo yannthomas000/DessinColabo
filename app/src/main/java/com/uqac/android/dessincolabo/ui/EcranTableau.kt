@@ -1,5 +1,6 @@
 package com.uqac.android.dessincolabo.ui
 
+import android.util.Log
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -13,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -20,6 +22,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.toSize
 import com.uqac.android.dessincolabo.GestionnaireRealtime
 import com.uqac.android.dessincolabo.data.PaquetTraitDirect
 import com.uqac.android.dessincolabo.network.SupabaseManager
@@ -36,13 +40,16 @@ fun EcranTableau(
     onRetour: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    val userId = remember { SupabaseManager.client.auth.currentUserOrNull()?.id ?: UUID.randomUUID().toString() }
+    val userId = remember {
+        SupabaseManager.client.auth.currentUserOrNull()?.id ?: UUID.randomUUID().toString()
+    }
 
-    // Mes traits terminés + mon trait en cours de tracé
+    // Taille actuelle du Canvas en pixels pour convertir entre pixels et ratios (0.0f à 1.0f)
+    var tailleCanvas by remember { mutableStateOf(Size.Zero) }
+
+    // Tous les points sont stockés en coordonnées normalisées (ratios 0.0f..1.0f)
     val mesTraits = remember { mutableStateListOf<List<Offset>>() }
     val traitEnCours = remember { mutableStateListOf<Offset>() }
-
-    // Traits des autres utilisateurs reçus via Broadcast (clé = traitId)
     val traitsAutres = remember { mutableStateMapOf<String, MutableList<Offset>>() }
 
     // Tampon d'envoi groupé toutes les 60 ms
@@ -73,7 +80,7 @@ fun EcranTableau(
             try {
                 gestionnaire.connecter()
             } catch (e: Exception) {
-                android.util.Log.e("RealtimeTableau", "Échec connexion au tableau $nomTableau", e)
+                Log.e("RealtimeTableau", "Échec connexion au tableau $nomTableau", e)
             }
         }
 
@@ -103,7 +110,7 @@ fun EcranTableau(
                 try {
                     gestionnaire.deconnecter()
                 } catch (e: Exception) {
-                    android.util.Log.e("RealtimeTableau", "Erreur déconnexion", e)
+                    Log.e("RealtimeTableau", "Erreur déconnexion", e)
                 }
             }
         }
@@ -149,22 +156,36 @@ fun EcranTableau(
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
+                    .onSizeChanged { nouvelleTaille ->
+                        tailleCanvas = nouvelleTaille.toSize()
+                    }
                     .pointerInput(Unit) {
                         detectDragGestures(
                             onDragStart = { offset ->
+                                if (tailleCanvas.width <= 0f || tailleCanvas.height <= 0f) return@detectDragGestures
+                                val ratio = Offset(
+                                    x = (offset.x / tailleCanvas.width).coerceIn(0f, 1f),
+                                    y = (offset.y / tailleCanvas.height).coerceIn(0f, 1f)
+                                )
                                 traitActuelId = UUID.randomUUID().toString()
                                 traitEnCours.clear()
-                                traitEnCours.add(offset)
-                                pointsEnAttente.add(listOf(offset.x, offset.y))
+                                traitEnCours.add(ratio)
+                                pointsEnAttente.add(listOf(ratio.x, ratio.y))
                             },
                             onDrag = { change, _ ->
                                 change.consume()
+                                if (tailleCanvas.width <= 0f || tailleCanvas.height <= 0f) return@detectDragGestures
+
                                 val pos = change.position
+                                val ratio = Offset(
+                                    x = (pos.x / tailleCanvas.width).coerceIn(0f, 1f),
+                                    y = (pos.y / tailleCanvas.height).coerceIn(0f, 1f)
+                                )
                                 val dernier = traitEnCours.lastOrNull()
-                                // Ignore les micro-mouvements de moins de 3 pixels
-                                if (dernier == null || hypot(pos.x - dernier.x, pos.y - dernier.y) >= 3f) {
-                                    traitEnCours.add(pos)
-                                    pointsEnAttente.add(listOf(pos.x, pos.y))
+                                // Ignore les micro-mouvements (< 0.3% de la taille du Canvas)
+                                if (dernier == null || hypot(ratio.x - dernier.x, ratio.y - dernier.y) >= 0.003f) {
+                                    traitEnCours.add(ratio)
+                                    pointsEnAttente.add(listOf(ratio.x, ratio.y))
                                 }
                             },
                             onDragEnd = {
@@ -206,33 +227,32 @@ fun EcranTableau(
                         )
                     }
             ) {
-                // Référence aux compteurs d'état Compose pour garantir le redessin
                 @Suppress("UNUSED_EXPRESSION")
                 nombreTraitsLocaux + nombrePointsEnCours + versionTraitsAutres
 
-                // 1. Dessiner les traits des collaborateurs
-                traitsAutres.values.forEach { points ->
-                    dessinerTraitLisse(points, Color.Black, 8f)
+                traitsAutres.values.forEach { ratios ->
+                    dessinerTraitLisseNormalise(ratios, Color.Black, 8f)
                 }
 
-                // 2. Dessiner mes traits terminés
-                mesTraits.forEach { points ->
-                    dessinerTraitLisse(points, Color.Black, 8f)
+                mesTraits.forEach { ratios ->
+                    dessinerTraitLisseNormalise(ratios, Color.Black, 8f)
                 }
 
-                // 3. Dessiner le trait que je suis en train de tracer
-                dessinerTraitLisse(traitEnCours, Color.Black, 8f)
+                dessinerTraitLisseNormalise(traitEnCours, Color.Black, 8f)
             }
         }
     }
 }
 
-private fun DrawScope.dessinerTraitLisse(
-    points: List<Offset>,
+private fun DrawScope.dessinerTraitLisseNormalise(
+    ratios: List<Offset>,
     couleur: Color,
     epaisseur: Float
 ) {
-    if (points.isEmpty()) return
+    if (ratios.isEmpty() || size.width <= 0f || size.height <= 0f) return
+
+    // Reconversion des ratios (0.0..1.0) en pixels réels pour cet écran
+    val points = ratios.map { Offset(it.x * size.width, it.y * size.height) }
 
     if (points.size == 1) {
         drawCircle(
