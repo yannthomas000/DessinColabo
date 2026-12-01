@@ -1,4 +1,4 @@
-package com.uqac.android.dessincolabo.data.repository
+package com.uqac.android.dessincolabo.repository
 
 import com.uqac.android.dessincolabo.data.CollaborateurTableauBdd
 import com.uqac.android.dessincolabo.data.ElementTableauBdd
