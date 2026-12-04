@@ -1,5 +1,6 @@
 package com.uqac.android.dessincolabo.ui.ecrans
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -16,7 +17,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -24,14 +24,11 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.unit.toSize
-
-import com.uqac.android.dessincolabo.ui.viewmodel.TableauViewModel
 import com.uqac.android.dessincolabo.ui.DialogueGestionCollaborateurs
+import com.uqac.android.dessincolabo.ui.viewmodel.TableauViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -39,7 +36,10 @@ fun EcranTableau(
     viewModel: TableauViewModel,
     onRetour: () -> Unit
 ) {
-    var tailleCanvas by remember { mutableStateOf(Size.Zero) }
+    // Intercepte aussi le bouton/geste retour système Android si non enregistré
+    BackHandler(enabled = !viewModel.estAJour) {
+        viewModel.tenterRetour(onRetour)
+    }
 
     Scaffold(
         topBar = {
@@ -79,7 +79,7 @@ fun EcranTableau(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onRetour) {
+                    IconButton(onClick = { viewModel.tenterRetour(onRetour) }) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Retour à l'accueil"
@@ -123,7 +123,7 @@ fun EcranTableau(
                         }
                     }
 
-                    IconButton(onClick = viewModel::effacerTableau) {
+                    IconButton(onClick = viewModel::demanderEffacementTableau) {
                         Icon(
                             imageVector = Icons.Default.Delete,
                             contentDescription = "Effacer le tableau"
@@ -146,26 +146,27 @@ fun EcranTableau(
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .onSizeChanged { nouvelleTaille ->
-                        tailleCanvas = nouvelleTaille.toSize()
-                    }
-                    .pointerInput(Unit) {
+                    .pointerInput(viewModel.tableauId) {
                         detectDragGestures(
                             onDragStart = { offset ->
-                                if (tailleCanvas.width <= 0f || tailleCanvas.height <= 0f) return@detectDragGestures
+                                val w = size.width.toFloat()
+                                val h = size.height.toFloat()
+                                if (w <= 0f || h <= 0f) return@detectDragGestures
                                 val ratio = Offset(
-                                    x = (offset.x / tailleCanvas.width).coerceIn(0f, 1f),
-                                    y = (offset.y / tailleCanvas.height).coerceIn(0f, 1f)
+                                    x = (offset.x / w).coerceIn(0f, 1f),
+                                    y = (offset.y / h).coerceIn(0f, 1f)
                                 )
                                 viewModel.demarrerTrait(ratio)
                             },
                             onDrag = { change, _ ->
                                 change.consume()
-                                if (tailleCanvas.width <= 0f || tailleCanvas.height <= 0f) return@detectDragGestures
+                                val w = size.width.toFloat()
+                                val h = size.height.toFloat()
+                                if (w <= 0f || h <= 0f) return@detectDragGestures
                                 val pos = change.position
                                 val ratio = Offset(
-                                    x = (pos.x / tailleCanvas.width).coerceIn(0f, 1f),
-                                    y = (pos.y / tailleCanvas.height).coerceIn(0f, 1f)
+                                    x = (pos.x / w).coerceIn(0f, 1f),
+                                    y = (pos.y / h).coerceIn(0f, 1f)
                                 )
                                 viewModel.ajouterPointTrait(ratio)
                             },
@@ -188,10 +189,78 @@ fun EcranTableau(
         }
     }
 
+    // 1. Dialogue collaborateurs
     if (viewModel.afficherDialogueCollaborateurs) {
         DialogueGestionCollaborateurs(
             viewModel = viewModel,
             onFermer = viewModel::fermerDialogueCollaborateurs
+        )
+    }
+
+    // 2. Dialogue de confirmation avant de vider le tableau
+    if (viewModel.afficherConfirmationEffacement) {
+        AlertDialog(
+            onDismissRequest = viewModel::annulerEffacementTableau,
+            title = { Text("Effacer le contenu du tableau ?") },
+            text = {
+                Text("Tous les tracés affichés sur le tableau seront supprimés. Vous devrez enregistrer pour appliquer ce changement en base de données.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = viewModel::confirmerEffacementTableau,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Effacer")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::annulerEffacementTableau) {
+                    Text("Annuler")
+                }
+            }
+        )
+    }
+
+    // 3. Dialogue de confirmation avant de quitter sans sauvegarder
+    if (viewModel.afficherConfirmationQuitter) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!viewModel.sauvegardeEnCours) viewModel.annulerQuitter()
+            },
+            title = { Text("Modifications non enregistrées") },
+            text = {
+                Text("Ce tableau contient des modifications non enregistrées. Voulez-vous enregistrer avant de quitter ?")
+            },
+            confirmButton = {
+                Button(
+                    enabled = !viewModel.sauvegardeEnCours,
+                    onClick = { viewModel.sauvegarderEtQuitter(onRetour) }
+                ) {
+                    Text(if (viewModel.sauvegardeEnCours) "Enregistrement..." else "Enregistrer et quitter")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        enabled = !viewModel.sauvegardeEnCours,
+                        onClick = viewModel::annulerQuitter
+                    ) {
+                        Text("Annuler")
+                    }
+                    TextButton(
+                        enabled = !viewModel.sauvegardeEnCours,
+                        onClick = { viewModel.confirmerQuitterSansSauvegarder(onRetour) },
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        )
+                    ) {
+                        Text("Quitter")
+                    }
+                }
+            }
         )
     }
 }

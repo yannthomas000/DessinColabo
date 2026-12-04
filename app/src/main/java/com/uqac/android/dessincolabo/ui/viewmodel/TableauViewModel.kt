@@ -25,6 +25,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.UUID
 import kotlin.math.hypot
+import com.uqac.android.dessincolabo.data.PaquetEtatInitialComplet
 
 class TableauViewModel(
     val tableauId: String,
@@ -66,7 +67,14 @@ class TableauViewModel(
 
     private var jobEnvoi: Job? = null
 
-    private val gestionnaireRealtime = GestionnaireRealtime(
+    var afficherConfirmationEffacement by mutableStateOf(false)
+        private set
+    var afficherConfirmationQuitter by mutableStateOf(false)
+        private set
+
+    private var etatInitialSynchronise = false
+
+    private val gestionnaireRealtime: GestionnaireRealtime = GestionnaireRealtime(
         tableauId = tableauId,
         nomTableau = nomTableau,
         monUtilisateurId = monUtilisateurId,
@@ -83,8 +91,68 @@ class TableauViewModel(
         onStatutSauvegardeRecu = { nouveauStatut ->
             estAJour = nouveauStatut
             erreurSauvegarde = null
+        },
+        onEffacementRecu = {
+            viderTraitsLocaux()
+            estAJour = false
+        },
+        onDemandeEtatInitialRecue = {
+            if (!estAJour) {
+                val tousLesTraitsActuels = buildList {
+                    addAll(mesTraits)
+                    addAll(traitsAutres.values.map { it.toList() })
+                    if (traitEnCours.isNotEmpty()) {
+                        add(traitEnCours.toList())
+                    }
+                }.map { ratios ->
+                    ratios.map { listOf(it.x, it.y) }
+                }
+
+                viewModelScope.launch {
+                    gestionnaireRealtime.envoyerEtatInitialComplet(
+                        PaquetEtatInitialComplet(
+                            expediteurId = monUtilisateurId,
+                            estAJour = false,
+                            traits = tousLesTraitsActuels
+                        )
+                    )
+                }
+            }
+        },
+        onEtatInitialCompletRecu = { etat ->
+            if (!etatInitialSynchronise && estAJour) {
+                etatInitialSynchronise = true
+                viderTraitsLocaux()
+                etat.traits.forEach { listeCoords ->
+                    val ratios = listeCoords.mapNotNull { coord ->
+                        if (coord.size == 2) Offset(coord[0], coord[1]) else null
+                    }
+                    if (ratios.isNotEmpty()) {
+                        mesTraits.add(ratios)
+                    }
+                }
+                estAJour = etat.estAJour
+            }
         }
     )
+    private fun viderTraitsLocaux() {
+        mesTraits.clear()
+        traitEnCours.clear()
+        traitsAutres.clear()
+        pointsEnAttente.clear()
+        traitActuelId = ""
+    }
+
+    // 3. Action déclenchée par l'utilisateur qui clique sur la corbeille
+    fun effacerTableau() {
+        if (mesTraits.isNotEmpty() || traitsAutres.isNotEmpty()) {
+            viderTraitsLocaux()
+            estAJour = false
+            viewModelScope.launch {
+                gestionnaireRealtime.diffuserEffacementTableau()
+            }
+        }
+    }
 
     init {
         chargerElementsInitiaux()
@@ -192,15 +260,6 @@ class TableauViewModel(
         }
         pointsEnAttente.clear()
         traitActuelId = ""
-    }
-
-    fun effacerTableau() {
-        if (mesTraits.isNotEmpty() || traitsAutres.isNotEmpty()) {
-            mesTraits.clear()
-            traitEnCours.clear()
-            traitsAutres.clear()
-            estAJour = false
-        }
     }
 
     fun sauvegarderTableauGlobal() {
@@ -322,5 +381,78 @@ class TableauViewModel(
                     return TableauViewModel(tableauId = tableauId, nomTableau = nomTableau) as T
                 }
             }
+    }
+
+    fun demanderEffacementTableau() {
+        if (mesTraits.isNotEmpty() || traitsAutres.isNotEmpty()) {
+            afficherConfirmationEffacement = true
+        }
+    }
+
+    fun annulerEffacementTableau() {
+        afficherConfirmationEffacement = false
+    }
+
+    fun confirmerEffacementTableau() {
+        afficherConfirmationEffacement = false
+        effacerTableau()
+    }
+
+    fun tenterRetour(onRetourEffectif: () -> Unit) {
+        if (estAJour) {
+            onRetourEffectif()
+        } else {
+            afficherConfirmationQuitter = true
+        }
+    }
+
+    fun annulerQuitter() {
+        afficherConfirmationQuitter = false
+    }
+
+    fun confirmerQuitterSansSauvegarder(onRetourEffectif: () -> Unit) {
+        afficherConfirmationQuitter = false
+        onRetourEffectif()
+    }
+
+    fun sauvegarderEtQuitter(onRetourEffectif: () -> Unit) {
+        if (sauvegardeEnCours) return
+        sauvegardeEnCours = true
+        erreurSauvegarde = null
+
+        viewModelScope.launch {
+            try {
+                val tousLesTraits = buildList {
+                    addAll(mesTraits)
+                    addAll(traitsAutres.values.map { it.toList() })
+                }.filter { it.isNotEmpty() }
+
+                val auteurActuel = authRepository.getUtilisateurActuelId()
+                val lignesBdd = tousLesTraits.mapIndexed { index, ratios ->
+                    ElementTableauBdd(
+                        tableauId = tableauId,
+                        auteurId = auteurActuel,
+                        typeElement = "trait",
+                        couleurHex = "#000000",
+                        epaisseur = 8.0f,
+                        zIndex = index,
+                        proprietes = ProprietesTraitBdd(
+                            points = ratios.map { listOf(it.x, it.y) }
+                        )
+                    )
+                }
+
+                tableauRepository.sauvegarderElementsTableau(tableauId, lignesBdd)
+                estAJour = true
+                gestionnaireRealtime.diffuserStatutSauvegarde(estAJour = true)
+                afficherConfirmationQuitter = false
+                onRetourEffectif()
+            } catch (e: Exception) {
+                erreurSauvegarde = "Échec sauvegarde"
+                Log.e("TableauViewModel", "Erreur lors de la sauvegarde avant de quitter", e)
+            } finally {
+                sauvegardeEnCours = false
+            }
+        }
     }
 }

@@ -50,3 +50,20 @@ data class CollaborateurTableauBdd(
     @SerialName("utilisateur_id") val utilisateurId: String,
     val role: String = "editeur"
 )
+
+@Serializable
+data class PaquetEffacementTableau(
+    val auteurId: String
+)
+
+@Serializable
+data class PaquetDemandeEtatInitial(
+    val demandeurId: String
+)
+
+@Serializable
+data class PaquetEtatInitialComplet(
+    val expediteurId: String,
+    val estAJour: Boolean,
+    val traits: List<List<List<Float>>> // Liste de traits -> Liste de points -> [x, y]
+)
