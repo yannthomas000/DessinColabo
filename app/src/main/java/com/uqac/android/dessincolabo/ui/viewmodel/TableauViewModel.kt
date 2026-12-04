@@ -12,6 +12,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.uqac.android.dessincolabo.data.ElementTableauBdd
+import com.uqac.android.dessincolabo.data.PaquetEtatInitialComplet
 import com.uqac.android.dessincolabo.data.PaquetTraitDirect
 import com.uqac.android.dessincolabo.data.ProfilUtilisateurBdd
 import com.uqac.android.dessincolabo.data.ProprietesTraitBdd
@@ -24,6 +25,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -53,6 +55,14 @@ data class ElementCollaborateurEnCours(
     val points: SnapshotStateList<Offset> = mutableStateListOf(),
     val couleurHex: String,
     val epaisseur: Float
+)
+
+@Serializable
+data class ElementInitialDto(
+    val typeElement: String = "trait",
+    val couleurHex: String = "#000000",
+    val epaisseur: Float = 8f,
+    val points: List<List<Float>>
 )
 
 class TableauViewModel(
@@ -123,9 +133,16 @@ class TableauViewModel(
     var messageErreurCollaborateurs by mutableStateOf<String?>(null)
         private set
 
+    // États des dialogues de confirmation
+    var afficherConfirmationEffacement by mutableStateOf(false)
+        private set
+    var afficherConfirmationQuitter by mutableStateOf(false)
+        private set
+
+    private var etatInitialSynchronise = false
     private var jobEnvoi: Job? = null
 
-    private val gestionnaireRealtime = GestionnaireRealtime(
+    private val gestionnaireRealtime: GestionnaireRealtime = GestionnaireRealtime(
         tableauId = tableauId,
         nomTableau = nomTableau,
         monUtilisateurId = monUtilisateurId,
@@ -140,7 +157,6 @@ class TableauViewModel(
             }
 
             if (paquet.typeElement == "rectangle" || paquet.typeElement == "cercle") {
-                // Pour un rectangle ou un rond, on remplace les 2 coins par la nouvelle boîte englobante
                 elementCollab.points.clear()
                 paquet.points.forEach { coord ->
                     if (coord.size == 2) {
@@ -148,7 +164,6 @@ class TableauViewModel(
                     }
                 }
             } else {
-                // Pour un trait continu, on ajoute les nouveaux points à la suite
                 paquet.points.forEach { coord ->
                     if (coord.size == 2) {
                         elementCollab.points.add(Offset(coord[0], coord[1]))
@@ -160,6 +175,48 @@ class TableauViewModel(
         onStatutSauvegardeRecu = { nouveauStatut ->
             estAJour = nouveauStatut
             erreurSauvegarde = null
+        },
+        onEffacementRecu = {
+            viderElementsLocaux()
+            estAJour = false
+        },
+        onDemandeEtatInitialRecue = {
+            if (!estAJour) {
+                val tousLesElementsActuels = rassemblerTousLesElements()
+                    .map { el -> el.points.map { listOf(it.x, it.y) } }
+
+                viewModelScope.launch {
+                    gestionnaireRealtime.envoyerEtatInitialComplet(
+                        PaquetEtatInitialComplet(
+                            expediteurId = monUtilisateurId,
+                            estAJour = false,
+                            traits = tousLesElementsActuels
+                        )
+                    )
+                }
+            }
+        },
+        onEtatInitialCompletRecu = { etat ->
+            if (!etatInitialSynchronise && estAJour) {
+                etatInitialSynchronise = true
+                viderElementsLocaux()
+                etat.traits.forEach { listeCoords ->
+                    val ratios = listeCoords.mapNotNull { coord ->
+                        if (coord.size == 2) Offset(coord[0], coord[1]) else null
+                    }
+                    if (ratios.isNotEmpty()) {
+                        mesElements.add(
+                            ElementDessine(
+                                typeElement = "trait",
+                                points = ratios,
+                                couleurHex = "#000000",
+                                epaisseur = 8f
+                            )
+                        )
+                    }
+                }
+                estAJour = etat.estAJour
+            }
         }
     )
 
@@ -172,26 +229,28 @@ class TableauViewModel(
         viewModelScope.launch {
             try {
                 val elements = tableauRepository.recupererElementsTableau(tableauId)
-                mesElements.clear()
-                elementsAutres.clear()
-                elements.filter {
-                    it.typeElement == "trait" || it.typeElement == "rectangle" || it.typeElement == "cercle"
-                }.forEach { el ->
-                    val ratios = el.proprietes.points.mapNotNull { coord ->
-                        if (coord.size == 2) Offset(coord[0], coord[1]) else null
-                    }
-                    if (ratios.isNotEmpty()) {
-                        mesElements.add(
-                            ElementDessine(
-                                typeElement = el.typeElement,
-                                points = ratios,
-                                couleurHex = el.couleurHex,
-                                epaisseur = el.epaisseur
+                if (!etatInitialSynchronise && estAJour) {
+                    mesElements.clear()
+                    elementsAutres.clear()
+                    elements.filter {
+                        it.typeElement == "trait" || it.typeElement == "rectangle" || it.typeElement == "cercle"
+                    }.forEach { el ->
+                        val ratios = el.proprietes.points.mapNotNull { coord ->
+                            if (coord.size == 2) Offset(coord[0], coord[1]) else null
+                        }
+                        if (ratios.isNotEmpty()) {
+                            mesElements.add(
+                                ElementDessine(
+                                    typeElement = el.typeElement,
+                                    points = ratios,
+                                    couleurHex = el.couleurHex,
+                                    epaisseur = el.epaisseur
+                                )
                             )
-                        )
+                        }
                     }
+                    estAJour = true
                 }
-                estAJour = true
             } catch (e: Exception) {
                 Log.e("TableauViewModel", "Erreur chargement BDD pour le tableau $tableauId", e)
             }
@@ -228,6 +287,40 @@ class TableauViewModel(
         }
     }
 
+    private fun viderElementsLocaux() {
+        mesElements.clear()
+        pointsEnCours.clear()
+        elementsAutres.clear()
+        pointsEnAttente.clear()
+        elementActuelId = ""
+    }
+
+    private fun rassemblerTousLesElements(): List<ElementDessine> {
+        return buildList {
+            addAll(mesElements)
+            addAll(
+                elementsAutres.values.map {
+                    ElementDessine(
+                        typeElement = it.typeElement,
+                        points = it.points.toList(),
+                        couleurHex = it.couleurHex,
+                        epaisseur = it.epaisseur
+                    )
+                }
+            )
+            if (pointsEnCours.isNotEmpty() && estOutilDeTraceActif()) {
+                add(
+                    ElementDessine(
+                        typeElement = outilSelectionne.typeBdd,
+                        points = pointsEnCours.toList(),
+                        couleurHex = couleurSelectionneeHex,
+                        epaisseur = epaisseurSelectionnee
+                    )
+                )
+            }
+        }.filter { it.points.isNotEmpty() }
+    }
+
     // --- Actions de dessin (Crayon, Rectangle, Rond) ---
     private fun estOutilDeTraceActif(): Boolean {
         return outilSelectionne == OutilDessin.CRAYON ||
@@ -245,7 +338,6 @@ class TableauViewModel(
             pointsEnCours.add(ratio)
             pointsEnAttente.add(listOf(ratio.x, ratio.y))
         } else {
-            // Pour un rectangle ou un rond : [0] = coin de départ, [1] = coin actuel
             pointsEnCours.add(ratio)
             pointsEnCours.add(ratio)
             pointsEnAttente.clear()
@@ -269,7 +361,6 @@ class TableauViewModel(
             val finActuelle = pointsEnCours[1]
             if (abs(ratio.x - finActuelle.x) >= 0.002f || abs(ratio.y - finActuelle.y) >= 0.002f) {
                 pointsEnCours[1] = ratio
-                // On remplace le tampon par les 2 coins mis à jour pour l'aperçu en direct
                 pointsEnAttente.clear()
                 pointsEnAttente.add(listOf(depart.x, depart.y))
                 pointsEnAttente.add(listOf(ratio.x, ratio.y))
@@ -329,13 +420,47 @@ class TableauViewModel(
         elementActuelId = ""
     }
 
+    // --- Effacement & Confirmations ---
+    fun demanderEffacementTableau() {
+        if (mesElements.isNotEmpty() || elementsAutres.isNotEmpty()) {
+            afficherConfirmationEffacement = true
+        }
+    }
+
+    fun annulerEffacementTableau() {
+        afficherConfirmationEffacement = false
+    }
+
+    fun confirmerEffacementTableau() {
+        afficherConfirmationEffacement = false
+        effacerTableau()
+    }
+
     fun effacerTableau() {
         if (mesElements.isNotEmpty() || elementsAutres.isNotEmpty()) {
-            mesElements.clear()
-            pointsEnCours.clear()
-            elementsAutres.clear()
+            viderElementsLocaux()
             estAJour = false
+            viewModelScope.launch {
+                gestionnaireRealtime.diffuserEffacementTableau()
+            }
         }
+    }
+
+    fun tenterRetour(onRetourEffectif: () -> Unit) {
+        if (estAJour) {
+            onRetourEffectif()
+        } else {
+            afficherConfirmationQuitter = true
+        }
+    }
+
+    fun annulerQuitter() {
+        afficherConfirmationQuitter = false
+    }
+
+    fun confirmerQuitterSansSauvegarder(onRetourEffectif: () -> Unit) {
+        afficherConfirmationQuitter = false
+        onRetourEffectif()
     }
 
     fun sauvegarderTableauGlobal() {
@@ -345,35 +470,7 @@ class TableauViewModel(
 
         viewModelScope.launch {
             try {
-                val tousLesElements = buildList {
-                    addAll(mesElements)
-                    addAll(
-                        elementsAutres.values.map {
-                            ElementDessine(
-                                typeElement = it.typeElement,
-                                points = it.points.toList(),
-                                couleurHex = it.couleurHex,
-                                epaisseur = it.epaisseur
-                            )
-                        }
-                    )
-                }.filter { it.points.isNotEmpty() }
-
-                val auteurActuel = authRepository.getUtilisateurActuelId()
-                val lignesBdd = tousLesElements.mapIndexed { index, element ->
-                    ElementTableauBdd(
-                        tableauId = tableauId,
-                        auteurId = auteurActuel,
-                        typeElement = element.typeElement,
-                        couleurHex = element.couleurHex,
-                        epaisseur = element.epaisseur,
-                        zIndex = index,
-                        proprietes = ProprietesTraitBdd(
-                            points = element.points.map { listOf(it.x, it.y) }
-                        )
-                    )
-                }
-
+                val lignesBdd = construireLignesBdd()
                 tableauRepository.sauvegarderElementsTableau(tableauId, lignesBdd)
                 estAJour = true
                 gestionnaireRealtime.diffuserStatutSauvegarde(estAJour = true)
@@ -383,6 +480,45 @@ class TableauViewModel(
             } finally {
                 sauvegardeEnCours = false
             }
+        }
+    }
+
+    fun sauvegarderEtQuitter(onRetourEffectif: () -> Unit) {
+        if (sauvegardeEnCours) return
+        sauvegardeEnCours = true
+        erreurSauvegarde = null
+
+        viewModelScope.launch {
+            try {
+                val lignesBdd = construireLignesBdd()
+                tableauRepository.sauvegarderElementsTableau(tableauId, lignesBdd)
+                estAJour = true
+                gestionnaireRealtime.diffuserStatutSauvegarde(estAJour = true)
+                afficherConfirmationQuitter = false
+                onRetourEffectif()
+            } catch (e: Exception) {
+                erreurSauvegarde = "Échec sauvegarde"
+                Log.e("TableauViewModel", "Erreur lors de la sauvegarde avant de quitter", e)
+            } finally {
+                sauvegardeEnCours = false
+            }
+        }
+    }
+
+    private fun construireLignesBdd(): List<ElementTableauBdd> {
+        val auteurActuel = authRepository.getUtilisateurActuelId()
+        return rassemblerTousLesElements().mapIndexed { index, element ->
+            ElementTableauBdd(
+                tableauId = tableauId,
+                auteurId = auteurActuel,
+                typeElement = element.typeElement,
+                couleurHex = element.couleurHex,
+                epaisseur = element.epaisseur,
+                zIndex = index,
+                proprietes = ProprietesTraitBdd(
+                    points = element.points.map { listOf(it.x, it.y) }
+                )
+            )
         }
     }
 

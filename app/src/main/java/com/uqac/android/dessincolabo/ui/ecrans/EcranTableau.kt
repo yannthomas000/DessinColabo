@@ -1,5 +1,6 @@
 package com.uqac.android.dessincolabo.ui.ecrans
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -37,14 +38,14 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.unit.toSize
+import androidx.core.graphics.toColorInt
 import com.uqac.android.dessincolabo.ui.DialogueGestionCollaborateurs
 import com.uqac.android.dessincolabo.ui.viewmodel.OutilDessin
 import com.uqac.android.dessincolabo.ui.viewmodel.TableauViewModel
+import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -52,8 +53,12 @@ fun EcranTableau(
     viewModel: TableauViewModel,
     onRetour: () -> Unit
 ) {
-    var tailleCanvas by remember { mutableStateOf(Size.Zero) }
     var panneauOutilsOuvert by remember { mutableStateOf(false) }
+
+    // Intercepte le bouton/geste retour système Android si non enregistré
+    BackHandler(enabled = !viewModel.estAJour) {
+        viewModel.tenterRetour(onRetour)
+    }
 
     Scaffold(
         topBar = {
@@ -93,7 +98,7 @@ fun EcranTableau(
                     }
                 },
                 navigationIcon = {
-                    IconButton(onClick = onRetour) {
+                    IconButton(onClick = { viewModel.tenterRetour(onRetour) }) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = "Retour à l'accueil"
@@ -137,7 +142,7 @@ fun EcranTableau(
                         }
                     }
 
-                    IconButton(onClick = viewModel::effacerTableau) {
+                    IconButton(onClick = viewModel::demanderEffacementTableau) {
                         Icon(
                             imageVector = Icons.Default.Delete,
                             contentDescription = "Effacer le tableau"
@@ -160,27 +165,28 @@ fun EcranTableau(
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
-                    .onSizeChanged { nouvelleTaille ->
-                        tailleCanvas = nouvelleTaille.toSize()
-                    }
-                    .pointerInput(Unit) {
+                    .pointerInput(viewModel.tableauId) {
                         detectDragGestures(
                             onDragStart = { offset ->
                                 panneauOutilsOuvert = false
-                                if (tailleCanvas.width <= 0f || tailleCanvas.height <= 0f) return@detectDragGestures
+                                val w = size.width.toFloat()
+                                val h = size.height.toFloat()
+                                if (w <= 0f || h <= 0f) return@detectDragGestures
                                 val ratio = Offset(
-                                    x = (offset.x / tailleCanvas.width).coerceIn(0f, 1f),
-                                    y = (offset.y / tailleCanvas.height).coerceIn(0f, 1f)
+                                    x = (offset.x / w).coerceIn(0f, 1f),
+                                    y = (offset.y / h).coerceIn(0f, 1f)
                                 )
                                 viewModel.demarrerForme(ratio)
                             },
                             onDrag = { change, _ ->
                                 change.consume()
-                                if (tailleCanvas.width <= 0f || tailleCanvas.height <= 0f) return@detectDragGestures
+                                val w = size.width.toFloat()
+                                val h = size.height.toFloat()
+                                if (w <= 0f || h <= 0f) return@detectDragGestures
                                 val pos = change.position
                                 val ratio = Offset(
-                                    x = (pos.x / tailleCanvas.width).coerceIn(0f, 1f),
-                                    y = (pos.y / tailleCanvas.height).coerceIn(0f, 1f)
+                                    x = (pos.x / w).coerceIn(0f, 1f),
+                                    y = (pos.y / h).coerceIn(0f, 1f)
                                 )
                                 viewModel.mettreAJourForme(ratio)
                             },
@@ -221,14 +227,13 @@ fun EcranTableau(
                 )
             }
 
-            // --- Panneau d'outils flottant en bas à droite ---
+            // Panneau d'outils flottant en bas à droite
             PanneauOutilsFlottant(
                 estOuvert = panneauOutilsOuvert,
                 onBasculerOuverture = { panneauOutilsOuvert = !panneauOutilsOuvert },
                 outilSelectionne = viewModel.outilSelectionne,
                 onSelectionnerOutil = { outil ->
                     viewModel.selectionnerOutil(outil)
-                    // Si l'outil n'a besoin ni de couleur ni d'épaisseur (ex: Image), on referme le panneau
                     if (!outil.aBesoinCouleur && !outil.aBesoinEpaisseur) {
                         panneauOutilsOuvert = false
                     }
@@ -246,10 +251,78 @@ fun EcranTableau(
         }
     }
 
+    // 1. Dialogue collaborateurs
     if (viewModel.afficherDialogueCollaborateurs) {
         DialogueGestionCollaborateurs(
             viewModel = viewModel,
             onFermer = viewModel::fermerDialogueCollaborateurs
+        )
+    }
+
+    // 2. Dialogue de confirmation avant de vider le tableau
+    if (viewModel.afficherConfirmationEffacement) {
+        AlertDialog(
+            onDismissRequest = viewModel::annulerEffacementTableau,
+            title = { Text("Effacer le contenu du tableau ?") },
+            text = {
+                Text("Tous les éléments affichés sur le tableau seront supprimés pour tous les collaborateurs connectés. Vous devrez enregistrer pour appliquer ce changement en base de données.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = viewModel::confirmerEffacementTableau,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) {
+                    Text("Effacer")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::annulerEffacementTableau) {
+                    Text("Annuler")
+                }
+            }
+        )
+    }
+
+    // 3. Dialogue de confirmation avant de quitter sans sauvegarder
+    if (viewModel.afficherConfirmationQuitter) {
+        AlertDialog(
+            onDismissRequest = {
+                if (!viewModel.sauvegardeEnCours) viewModel.annulerQuitter()
+            },
+            title = { Text("Modifications non enregistrées") },
+            text = {
+                Text("Ce tableau contient des modifications non enregistrées. Voulez-vous enregistrer avant de quitter ?")
+            },
+            confirmButton = {
+                Button(
+                    enabled = !viewModel.sauvegardeEnCours,
+                    onClick = { viewModel.sauvegarderEtQuitter(onRetour) }
+                ) {
+                    Text(if (viewModel.sauvegardeEnCours) "Enregistrement..." else "Enregistrer et quitter")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        enabled = !viewModel.sauvegardeEnCours,
+                        onClick = viewModel::annulerQuitter
+                    ) {
+                        Text("Annuler")
+                    }
+                    TextButton(
+                        enabled = !viewModel.sauvegardeEnCours,
+                        onClick = { viewModel.confirmerQuitterSansSauvegarder(onRetour) },
+                        colors = ButtonDefaults.textButtonColors(
+                            contentColor = MaterialTheme.colorScheme.error
+                        )
+                    ) {
+                        Text("Quitter")
+                    }
+                }
+            }
         )
     }
 }
@@ -273,7 +346,6 @@ private fun PanneauOutilsFlottant(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         modifier = modifier
     ) {
-        // Menu déroulant au-dessus du bouton rond
         AnimatedVisibility(
             visible = estOuvert,
             enter = fadeIn() + expandVertically(expandFrom = Alignment.Bottom),
@@ -293,7 +365,6 @@ private fun PanneauOutilsFlottant(
                         .widthIn(max = 280.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    //Sélection de l'outil
                     Text(
                         text = "Outil",
                         style = MaterialTheme.typography.labelMedium,
@@ -340,7 +411,6 @@ private fun PanneauOutilsFlottant(
                         }
                     }
 
-                    //Sélection de l'épaisseur (si l'outil en a besoin)
                     AnimatedVisibility(visible = outilSelectionne.aBesoinEpaisseur) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -372,7 +442,6 @@ private fun PanneauOutilsFlottant(
                                             )
                                             .clickable { onSelectionnerEpaisseur(epaisseur) }
                                     ) {
-                                        // Point visuel proportionnel à l'épaisseur
                                         val taillePoint = (epaisseur / 1.3f).coerceIn(4f, 22f).dp
                                         Box(
                                             modifier = Modifier
@@ -390,7 +459,6 @@ private fun PanneauOutilsFlottant(
                         }
                     }
 
-                    // Sélection de la couleur (si l'outil en a besoin)
                     AnimatedVisibility(visible = outilSelectionne.aBesoinCouleur) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -438,7 +506,6 @@ private fun PanneauOutilsFlottant(
             }
         }
 
-        // Bouton rond principal en bas à droite
         FloatingActionButton(
             onClick = onBasculerOuverture,
             shape = CircleShape,
@@ -457,7 +524,6 @@ private fun PanneauOutilsFlottant(
                         outil = outilSelectionne,
                         teinte = MaterialTheme.colorScheme.onPrimary
                     )
-                    // Petite pastille de la couleur active en bas à droite de l'icône
                     if (outilSelectionne.aBesoinCouleur) {
                         Box(
                             modifier = Modifier
@@ -510,11 +576,12 @@ private fun IconeOutil(outil: OutilDessin, teinte: Color) {
 
 private fun convertirHexEnCouleur(hex: String): Color {
     return try {
-        Color(android.graphics.Color.parseColor(hex))
+        Color(hex.toColorInt())
     } catch (_: Exception) {
         Color.Black
     }
 }
+
 private fun DrawScope.dessinerElementNormalise(
     typeElement: String,
     ratios: List<Offset>,
@@ -531,8 +598,8 @@ private fun DrawScope.dessinerElementNormalise(
 
             val gauche = minOf(p1.x, p2.x)
             val haut = minOf(p1.y, p2.y)
-            val largeur = kotlin.math.abs(p2.x - p1.x)
-            val hauteur = kotlin.math.abs(p2.y - p1.y)
+            val largeur = abs(p2.x - p1.x)
+            val hauteur = abs(p2.y - p1.y)
 
             if (typeElement == "rectangle") {
                 drawRect(
@@ -542,7 +609,6 @@ private fun DrawScope.dessinerElementNormalise(
                     style = Stroke(width = epaisseur, join = StrokeJoin.Round)
                 )
             } else {
-                // drawOval trace un rond parfait ou une ellipse selon l'étirement du doigt
                 drawOval(
                     color = couleur,
                     topLeft = Offset(gauche, haut),
@@ -556,6 +622,7 @@ private fun DrawScope.dessinerElementNormalise(
         }
     }
 }
+
 private fun DrawScope.dessinerTraitLisseNormalise(
     ratios: List<Offset>,
     couleur: Color,
