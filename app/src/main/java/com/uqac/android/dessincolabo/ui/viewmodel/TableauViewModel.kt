@@ -6,15 +6,16 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.uqac.android.dessincolabo.network.GestionnaireRealtime
 import com.uqac.android.dessincolabo.data.ElementTableauBdd
 import com.uqac.android.dessincolabo.data.PaquetTraitDirect
 import com.uqac.android.dessincolabo.data.ProfilUtilisateurBdd
 import com.uqac.android.dessincolabo.data.ProprietesTraitBdd
+import com.uqac.android.dessincolabo.network.GestionnaireRealtime
 import com.uqac.android.dessincolabo.repository.AuthRepository
 import com.uqac.android.dessincolabo.repository.TableauRepository
 import kotlinx.coroutines.CoroutineScope
@@ -24,7 +25,35 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.UUID
+import kotlin.math.abs
 import kotlin.math.hypot
+
+enum class OutilDessin(
+    val libelle: String,
+    val typeBdd: String,
+    val aBesoinCouleur: Boolean,
+    val aBesoinEpaisseur: Boolean
+) {
+    CRAYON("Crayon", "trait", aBesoinCouleur = true, aBesoinEpaisseur = true),
+    RECTANGLE("Rectangle", "rectangle", aBesoinCouleur = true, aBesoinEpaisseur = true),
+    CERCLE("Rond", "cercle", aBesoinCouleur = true, aBesoinEpaisseur = true),
+    GOMME("Gomme", "gomme", aBesoinCouleur = false, aBesoinEpaisseur = true),
+    IMAGE("Image", "image", aBesoinCouleur = false, aBesoinEpaisseur = false)
+}
+
+data class ElementDessine(
+    val typeElement: String, // "trait", "rectangle", "cercle"
+    val points: List<Offset>,
+    val couleurHex: String,
+    val epaisseur: Float
+)
+
+data class ElementCollaborateurEnCours(
+    val typeElement: String,
+    val points: SnapshotStateList<Offset> = mutableStateListOf(),
+    val couleurHex: String,
+    val epaisseur: Float
+)
 
 class TableauViewModel(
     val tableauId: String,
@@ -35,6 +64,36 @@ class TableauViewModel(
 
     val monUtilisateurId: String = authRepository.getUtilisateurActuelId() ?: UUID.randomUUID().toString()
 
+    // --- Choix pour le panneau d'outils ---
+    val couleursDisponibles = listOf(
+        "#000000", // Noir
+        "#DC2626", // Rouge
+        "#2563EB", // Bleu
+        "#16A34A", // Vert
+        "#D97706", // Orange
+        "#7C3AED"  // Violet
+    )
+    val epaisseursDisponibles = listOf(4f, 8f, 16f, 26f)
+
+    var outilSelectionne by mutableStateOf(OutilDessin.CRAYON)
+        private set
+    var couleurSelectionneeHex by mutableStateOf(couleursDisponibles.first())
+        private set
+    var epaisseurSelectionnee by mutableStateOf(8f)
+        private set
+
+    fun selectionnerOutil(outil: OutilDessin) {
+        outilSelectionne = outil
+    }
+
+    fun selectionnerCouleur(hex: String) {
+        couleurSelectionneeHex = hex
+    }
+
+    fun selectionnerEpaisseur(epaisseur: Float) {
+        epaisseurSelectionnee = epaisseur
+    }
+
     // États du tableau et sauvegarde
     var estAJour by mutableStateOf(true)
         private set
@@ -43,13 +102,13 @@ class TableauViewModel(
     var erreurSauvegarde by mutableStateOf<String?>(null)
         private set
 
-    // Traits normalisés (0f..1f)
-    val mesTraits = mutableStateListOf<List<Offset>>()
-    val traitEnCours = mutableStateListOf<Offset>()
-    val traitsAutres = mutableStateMapOf<String, MutableList<Offset>>()
+    // Éléments locaux, en cours et collaborateurs (coordonnées normalisées 0f..1f)
+    val mesElements = mutableStateListOf<ElementDessine>()
+    val pointsEnCours = mutableStateListOf<Offset>()
+    val elementsAutres = mutableStateMapOf<String, ElementCollaborateurEnCours>()
 
     private val pointsEnAttente = mutableListOf<List<Float>>()
-    private var traitActuelId = ""
+    private var elementActuelId = ""
 
     // États du dialogue collaborateurs
     var afficherDialogueCollaborateurs by mutableStateOf(false)
@@ -72,10 +131,28 @@ class TableauViewModel(
         monUtilisateurId = monUtilisateurId,
         scope = viewModelScope,
         onPaquetRecu = { paquet ->
-            val listePoints = traitsAutres.getOrPut(paquet.traitId) { mutableStateListOf() }
-            paquet.points.forEach { coord ->
-                if (coord.size == 2) {
-                    listePoints.add(Offset(coord[0], coord[1]))
+            val elementCollab = elementsAutres.getOrPut(paquet.traitId) {
+                ElementCollaborateurEnCours(
+                    typeElement = paquet.typeElement,
+                    couleurHex = paquet.couleurHex,
+                    epaisseur = paquet.epaisseur
+                )
+            }
+
+            if (paquet.typeElement == "rectangle" || paquet.typeElement == "cercle") {
+                // Pour un rectangle ou un rond, on remplace les 2 coins par la nouvelle boîte englobante
+                elementCollab.points.clear()
+                paquet.points.forEach { coord ->
+                    if (coord.size == 2) {
+                        elementCollab.points.add(Offset(coord[0], coord[1]))
+                    }
+                }
+            } else {
+                // Pour un trait continu, on ajoute les nouveaux points à la suite
+                paquet.points.forEach { coord ->
+                    if (coord.size == 2) {
+                        elementCollab.points.add(Offset(coord[0], coord[1]))
+                    }
                 }
             }
             estAJour = false
@@ -95,14 +172,23 @@ class TableauViewModel(
         viewModelScope.launch {
             try {
                 val elements = tableauRepository.recupererElementsTableau(tableauId)
-                mesTraits.clear()
-                traitsAutres.clear()
-                elements.filter { it.typeElement == "trait" }.forEach { el ->
+                mesElements.clear()
+                elementsAutres.clear()
+                elements.filter {
+                    it.typeElement == "trait" || it.typeElement == "rectangle" || it.typeElement == "cercle"
+                }.forEach { el ->
                     val ratios = el.proprietes.points.mapNotNull { coord ->
                         if (coord.size == 2) Offset(coord[0], coord[1]) else null
                     }
                     if (ratios.isNotEmpty()) {
-                        mesTraits.add(ratios)
+                        mesElements.add(
+                            ElementDessine(
+                                typeElement = el.typeElement,
+                                points = ratios,
+                                couleurHex = el.couleurHex,
+                                epaisseur = el.epaisseur
+                            )
+                        )
                     }
                 }
                 estAJour = true
@@ -124,15 +210,16 @@ class TableauViewModel(
         jobEnvoi = viewModelScope.launch {
             while (isActive) {
                 delay(60L)
-                if (pointsEnAttente.isNotEmpty() && traitActuelId.isNotEmpty()) {
+                if (pointsEnAttente.isNotEmpty() && elementActuelId.isNotEmpty()) {
                     val lot = pointsEnAttente.toList()
                     pointsEnAttente.clear()
                     gestionnaireRealtime.envoyerPaquet(
                         PaquetTraitDirect(
-                            traitId = traitActuelId,
+                            traitId = elementActuelId,
                             auteurId = monUtilisateurId,
-                            couleurHex = "#000000",
-                            epaisseur = 8f,
+                            typeElement = outilSelectionne.typeBdd,
+                            couleurHex = couleurSelectionneeHex,
+                            epaisseur = epaisseurSelectionnee,
                             points = lot
                         )
                     )
@@ -141,43 +228,94 @@ class TableauViewModel(
         }
     }
 
-    // --- Actions de dessin ---
-    fun demarrerTrait(ratio: Offset) {
-        traitActuelId = UUID.randomUUID().toString()
-        traitEnCours.clear()
-        traitEnCours.add(ratio)
-        pointsEnAttente.add(listOf(ratio.x, ratio.y))
+    // --- Actions de dessin (Crayon, Rectangle, Rond) ---
+    private fun estOutilDeTraceActif(): Boolean {
+        return outilSelectionne == OutilDessin.CRAYON ||
+                outilSelectionne == OutilDessin.RECTANGLE ||
+                outilSelectionne == OutilDessin.CERCLE
+    }
+
+    fun demarrerForme(ratio: Offset) {
+        if (!estOutilDeTraceActif()) return
+
+        elementActuelId = UUID.randomUUID().toString()
+        pointsEnCours.clear()
+
+        if (outilSelectionne == OutilDessin.CRAYON) {
+            pointsEnCours.add(ratio)
+            pointsEnAttente.add(listOf(ratio.x, ratio.y))
+        } else {
+            // Pour un rectangle ou un rond : [0] = coin de départ, [1] = coin actuel
+            pointsEnCours.add(ratio)
+            pointsEnCours.add(ratio)
+            pointsEnAttente.clear()
+            pointsEnAttente.add(listOf(ratio.x, ratio.y))
+            pointsEnAttente.add(listOf(ratio.x, ratio.y))
+        }
         estAJour = false
     }
 
-    fun ajouterPointTrait(ratio: Offset) {
-        val dernier = traitEnCours.lastOrNull()
-        if (dernier == null || hypot(ratio.x - dernier.x, ratio.y - dernier.y) >= 0.003f) {
-            traitEnCours.add(ratio)
-            pointsEnAttente.add(listOf(ratio.x, ratio.y))
+    fun mettreAJourForme(ratio: Offset) {
+        if (!estOutilDeTraceActif()) return
+
+        if (outilSelectionne == OutilDessin.CRAYON) {
+            val dernier = pointsEnCours.lastOrNull()
+            if (dernier == null || hypot(ratio.x - dernier.x, ratio.y - dernier.y) >= 0.003f) {
+                pointsEnCours.add(ratio)
+                pointsEnAttente.add(listOf(ratio.x, ratio.y))
+            }
+        } else if (pointsEnCours.size >= 2) {
+            val depart = pointsEnCours[0]
+            val finActuelle = pointsEnCours[1]
+            if (abs(ratio.x - finActuelle.x) >= 0.002f || abs(ratio.y - finActuelle.y) >= 0.002f) {
+                pointsEnCours[1] = ratio
+                // On remplace le tampon par les 2 coins mis à jour pour l'aperçu en direct
+                pointsEnAttente.clear()
+                pointsEnAttente.add(listOf(depart.x, depart.y))
+                pointsEnAttente.add(listOf(ratio.x, ratio.y))
+            }
         }
     }
 
-    fun terminerTrait() {
-        if (traitEnCours.isNotEmpty()) {
-            mesTraits.add(traitEnCours.toList())
-            traitEnCours.clear()
+    fun terminerForme() {
+        if (!estOutilDeTraceActif()) return
+
+        val typeActuel = outilSelectionne.typeBdd
+        val couleurActuelle = couleurSelectionneeHex
+        val epaisseurActuelle = epaisseurSelectionnee
+
+        if (pointsEnCours.isNotEmpty()) {
+            mesElements.add(
+                ElementDessine(
+                    typeElement = typeActuel,
+                    points = pointsEnCours.toList(),
+                    couleurHex = couleurActuelle,
+                    epaisseur = epaisseurActuelle
+                )
+            )
         }
 
-        val restants = pointsEnAttente.toList()
-        pointsEnAttente.clear()
-        val idFinal = traitActuelId
-        traitActuelId = ""
+        val pointsFinaux = if (outilSelectionne == OutilDessin.CRAYON) {
+            pointsEnAttente.toList()
+        } else {
+            pointsEnCours.map { listOf(it.x, it.y) }
+        }
 
-        if (restants.isNotEmpty() && idFinal.isNotEmpty()) {
+        pointsEnCours.clear()
+        pointsEnAttente.clear()
+        val idFinal = elementActuelId
+        elementActuelId = ""
+
+        if (pointsFinaux.isNotEmpty() && idFinal.isNotEmpty()) {
             viewModelScope.launch {
                 gestionnaireRealtime.envoyerPaquet(
                     PaquetTraitDirect(
                         traitId = idFinal,
                         auteurId = monUtilisateurId,
-                        couleurHex = "#000000",
-                        epaisseur = 8f,
-                        points = restants,
+                        typeElement = typeActuel,
+                        couleurHex = couleurActuelle,
+                        epaisseur = epaisseurActuelle,
+                        points = pointsFinaux,
                         estTermine = true
                     )
                 )
@@ -185,20 +323,17 @@ class TableauViewModel(
         }
     }
 
-    fun annulerTraitEnCours() {
-        if (traitEnCours.isNotEmpty()) {
-            mesTraits.add(traitEnCours.toList())
-            traitEnCours.clear()
-        }
+    fun annulerFormeEnCours() {
+        pointsEnCours.clear()
         pointsEnAttente.clear()
-        traitActuelId = ""
+        elementActuelId = ""
     }
 
     fun effacerTableau() {
-        if (mesTraits.isNotEmpty() || traitsAutres.isNotEmpty()) {
-            mesTraits.clear()
-            traitEnCours.clear()
-            traitsAutres.clear()
+        if (mesElements.isNotEmpty() || elementsAutres.isNotEmpty()) {
+            mesElements.clear()
+            pointsEnCours.clear()
+            elementsAutres.clear()
             estAJour = false
         }
     }
@@ -210,22 +345,31 @@ class TableauViewModel(
 
         viewModelScope.launch {
             try {
-                val tousLesTraits = buildList {
-                    addAll(mesTraits)
-                    addAll(traitsAutres.values.map { it.toList() })
-                }.filter { it.isNotEmpty() }
+                val tousLesElements = buildList {
+                    addAll(mesElements)
+                    addAll(
+                        elementsAutres.values.map {
+                            ElementDessine(
+                                typeElement = it.typeElement,
+                                points = it.points.toList(),
+                                couleurHex = it.couleurHex,
+                                epaisseur = it.epaisseur
+                            )
+                        }
+                    )
+                }.filter { it.points.isNotEmpty() }
 
                 val auteurActuel = authRepository.getUtilisateurActuelId()
-                val lignesBdd = tousLesTraits.mapIndexed { index, ratios ->
+                val lignesBdd = tousLesElements.mapIndexed { index, element ->
                     ElementTableauBdd(
                         tableauId = tableauId,
                         auteurId = auteurActuel,
-                        typeElement = "trait",
-                        couleurHex = "#000000",
-                        epaisseur = 8.0f,
+                        typeElement = element.typeElement,
+                        couleurHex = element.couleurHex,
+                        epaisseur = element.epaisseur,
                         zIndex = index,
                         proprietes = ProprietesTraitBdd(
-                            points = ratios.map { listOf(it.x, it.y) }
+                            points = element.points.map { listOf(it.x, it.y) }
                         )
                     )
                 }
