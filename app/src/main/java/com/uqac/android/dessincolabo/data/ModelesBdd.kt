@@ -20,7 +20,8 @@ data class ElementTableauBdd(
 
 @Serializable
 data class ProprietesTraitBdd(
-    val points: List<List<Float>>
+    val points: List<List<Float>> = emptyList(),
+    @SerialName("url_image") val urlImage: String? = null
 )
 
 @Serializable

@@ -7,6 +7,8 @@ import com.uqac.android.dessincolabo.data.TableauBdd
 import com.uqac.android.dessincolabo.network.SupabaseManager
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.query.Order
+import io.github.jan.supabase.storage.storage
+import java.util.UUID
 
 class TableauRepository {
     private val client = SupabaseManager.client
@@ -76,5 +78,14 @@ class TableauRepository {
                 eq("utilisateur_id", utilisateurId)
             }
         }
+    }
+
+    suspend fun televerserImage(tableauId: String, octetsImage: ByteArray): String {
+        val cheminFichier = "$tableauId/${UUID.randomUUID()}.jpg"
+        val bucket = client.storage.from("images_tableaux")
+        bucket.upload(cheminFichier, octetsImage) {
+            upsert = true
+        }
+        return bucket.publicUrl(cheminFichier)
     }
 }

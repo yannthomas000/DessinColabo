@@ -39,22 +39,25 @@ enum class OutilDessin(
     CRAYON("Crayon", "trait", aBesoinCouleur = true, aBesoinEpaisseur = true),
     RECTANGLE("Rectangle", "rectangle", aBesoinCouleur = true, aBesoinEpaisseur = true),
     CERCLE("Rond", "cercle", aBesoinCouleur = true, aBesoinEpaisseur = true),
-    GOMME("Gomme", "gomme", aBesoinCouleur = false, aBesoinEpaisseur = true),
+    DEPLACER("Bouger", "deplacer", aBesoinCouleur = false, aBesoinEpaisseur = false),
     IMAGE("Image", "image", aBesoinCouleur = false, aBesoinEpaisseur = false)
 }
 
 data class ElementDessine(
-    val typeElement: String, // "trait", "rectangle", "cercle"
+    val id: String = UUID.randomUUID().toString(),
+    val typeElement: String, // "trait", "rectangle", "cercle", "image"
     val points: List<Offset>,
     val couleurHex: String,
-    val epaisseur: Float
+    val epaisseur: Float,
+    val urlImage: String? = null
 )
 
 data class ElementCollaborateurEnCours(
     val typeElement: String,
     val points: SnapshotStateList<Offset> = mutableStateListOf(),
     val couleurHex: String,
-    val epaisseur: Float
+    val epaisseur: Float,
+    val urlImage: String? = null
 )
 
 @Serializable
@@ -62,7 +65,8 @@ data class ElementInitialDto(
     val typeElement: String = "trait",
     val couleurHex: String = "#000000",
     val epaisseur: Float = 8f,
-    val points: List<List<Float>>
+    val points: List<List<Float>>,
+    val urlImage: String? = null
 )
 
 class TableauViewModel(
@@ -120,6 +124,12 @@ class TableauViewModel(
     private val pointsEnAttente = mutableListOf<List<Float>>()
     private var elementActuelId = ""
 
+    // État de déplacement d'un élément (image ou forme)
+    var indexElementDeplace by mutableStateOf<Int?>(null)
+        private set
+    private var dernierPointDeplacement: Offset? = null
+    private var envoiDeplacementEnAttente: ElementDessine? = null
+
     // États du dialogue collaborateurs
     var afficherDialogueCollaborateurs by mutableStateOf(false)
         private set
@@ -131,6 +141,9 @@ class TableauViewModel(
     var actionCollaborateurEnCoursId by mutableStateOf<String?>(null)
         private set
     var messageErreurCollaborateurs by mutableStateOf<String?>(null)
+        private set
+
+    var importImageEnCours by mutableStateOf(false)
         private set
 
     // États des dialogues de confirmation
@@ -148,15 +161,39 @@ class TableauViewModel(
         monUtilisateurId = monUtilisateurId,
         scope = viewModelScope,
         onPaquetRecu = { paquet ->
+            // Si l'élément était déjà dans mesElements (ex: image déplacée par un collaborateur), on le met à jour sur place
+            val indexLocal = mesElements.indexOfFirst { it.id == paquet.traitId }
+            if (indexLocal != -1) {
+                val nouveauxPoints = paquet.points.mapNotNull { coord ->
+                    if (coord.size == 2) Offset(coord[0], coord[1]) else null
+                }
+                if (nouveauxPoints.isNotEmpty()) {
+                    mesElements[indexLocal] = mesElements[indexLocal].copy(points = nouveauxPoints)
+                }
+                estAJour = false
+                return@GestionnaireRealtime
+            }
+
             val elementCollab = elementsAutres.getOrPut(paquet.traitId) {
                 ElementCollaborateurEnCours(
                     typeElement = paquet.typeElement,
                     couleurHex = paquet.couleurHex,
-                    epaisseur = paquet.epaisseur
+                    epaisseur = paquet.epaisseur,
+                    urlImage = paquet.urlImage
                 )
             }
 
-            if (paquet.typeElement == "rectangle" || paquet.typeElement == "cercle") {
+            if (paquet.urlImage != null && elementCollab.urlImage == null) {
+                elementsAutres[paquet.traitId] = ElementCollaborateurEnCours(
+                    typeElement = paquet.typeElement,
+                    points = elementCollab.points,
+                    couleurHex = paquet.couleurHex,
+                    epaisseur = paquet.epaisseur,
+                    urlImage = paquet.urlImage
+                )
+            }
+
+            if (paquet.typeElement == "rectangle" || paquet.typeElement == "cercle" || paquet.typeElement == "image") {
                 elementCollab.points.clear()
                 paquet.points.forEach { coord ->
                     if (coord.size == 2) {
@@ -232,19 +269,19 @@ class TableauViewModel(
                 if (!etatInitialSynchronise && estAJour) {
                     mesElements.clear()
                     elementsAutres.clear()
-                    elements.filter {
-                        it.typeElement == "trait" || it.typeElement == "rectangle" || it.typeElement == "cercle"
-                    }.forEach { el ->
+                    elements.forEach { el ->
                         val ratios = el.proprietes.points.mapNotNull { coord ->
                             if (coord.size == 2) Offset(coord[0], coord[1]) else null
                         }
                         if (ratios.isNotEmpty()) {
                             mesElements.add(
                                 ElementDessine(
+                                    id = el.id ?: UUID.randomUUID().toString(),
                                     typeElement = el.typeElement,
                                     points = ratios,
                                     couleurHex = el.couleurHex,
-                                    epaisseur = el.epaisseur
+                                    epaisseur = el.epaisseur,
+                                    urlImage = el.proprietes.urlImage
                                 )
                             )
                         }
@@ -253,6 +290,58 @@ class TableauViewModel(
                 }
             } catch (e: Exception) {
                 Log.e("TableauViewModel", "Erreur chargement BDD pour le tableau $tableauId", e)
+            }
+        }
+    }
+
+    fun demarrerChargementImage() {
+        importImageEnCours = true
+        erreurSauvegarde = null
+    }
+
+    fun annulerChargementImage() {
+        importImageEnCours = false
+    }
+
+    fun importerImageSurTableau(octetsImage: ByteArray) {
+        importImageEnCours = true
+        erreurSauvegarde = null
+
+        viewModelScope.launch {
+            try {
+                val urlPublique = tableauRepository.televerserImage(tableauId, octetsImage)
+                val idImage = UUID.randomUUID().toString()
+                val coinsDefaut = listOf(Offset(0.25f, 0.25f), Offset(0.75f, 0.65f))
+
+                mesElements.add(
+                    ElementDessine(
+                        id = idImage,
+                        typeElement = "image",
+                        points = coinsDefaut,
+                        couleurHex = "#000000",
+                        epaisseur = 1f,
+                        urlImage = urlPublique
+                    )
+                )
+                estAJour = false
+                // Passe automatiquement sur l'outil Bouger pour pouvoir placer l'image tout de suite
+                outilSelectionne = OutilDessin.DEPLACER
+
+                gestionnaireRealtime.envoyerPaquet(
+                    PaquetTraitDirect(
+                        traitId = idImage,
+                        auteurId = monUtilisateurId,
+                        typeElement = "image",
+                        points = coinsDefaut.map { listOf(it.x, it.y) },
+                        urlImage = urlPublique,
+                        estTermine = true
+                    )
+                )
+            } catch (e: Exception) {
+                erreurSauvegarde = "Échec import image"
+                Log.e("TableauViewModel", "Erreur upload image Supabase", e)
+            } finally {
+                importImageEnCours = false
             }
         }
     }
@@ -269,6 +358,7 @@ class TableauViewModel(
         jobEnvoi = viewModelScope.launch {
             while (isActive) {
                 delay(60L)
+                // 1. Envoi des tracés en cours
                 if (pointsEnAttente.isNotEmpty() && elementActuelId.isNotEmpty()) {
                     val lot = pointsEnAttente.toList()
                     pointsEnAttente.clear()
@@ -283,6 +373,22 @@ class TableauViewModel(
                         )
                     )
                 }
+                // 2. Envoi des déplacements d'image/forme en cours
+                val elDeplace = envoiDeplacementEnAttente
+                if (elDeplace != null) {
+                    envoiDeplacementEnAttente = null
+                    gestionnaireRealtime.envoyerPaquet(
+                        PaquetTraitDirect(
+                            traitId = elDeplace.id,
+                            auteurId = monUtilisateurId,
+                            typeElement = elDeplace.typeElement,
+                            couleurHex = elDeplace.couleurHex,
+                            epaisseur = elDeplace.epaisseur,
+                            points = elDeplace.points.map { listOf(it.x, it.y) },
+                            urlImage = elDeplace.urlImage
+                        )
+                    )
+                }
             }
         }
     }
@@ -293,24 +399,29 @@ class TableauViewModel(
         elementsAutres.clear()
         pointsEnAttente.clear()
         elementActuelId = ""
+        indexElementDeplace = null
+        dernierPointDeplacement = null
     }
 
     private fun rassemblerTousLesElements(): List<ElementDessine> {
         return buildList {
             addAll(mesElements)
             addAll(
-                elementsAutres.values.map {
+                elementsAutres.map { (id, el) ->
                     ElementDessine(
-                        typeElement = it.typeElement,
-                        points = it.points.toList(),
-                        couleurHex = it.couleurHex,
-                        epaisseur = it.epaisseur
+                        id = id,
+                        typeElement = el.typeElement,
+                        points = el.points.toList(),
+                        couleurHex = el.couleurHex,
+                        epaisseur = el.epaisseur,
+                        urlImage = el.urlImage
                     )
                 }
             )
             if (pointsEnCours.isNotEmpty() && estOutilDeTraceActif()) {
                 add(
                     ElementDessine(
+                        id = elementActuelId.ifEmpty { UUID.randomUUID().toString() },
                         typeElement = outilSelectionne.typeBdd,
                         points = pointsEnCours.toList(),
                         couleurHex = couleurSelectionneeHex,
@@ -321,7 +432,25 @@ class TableauViewModel(
         }.filter { it.points.isNotEmpty() }
     }
 
-    // --- Actions de dessin (Crayon, Rectangle, Rond) ---
+    private fun construireLignesBdd(): List<ElementTableauBdd> {
+        val auteurActuel = authRepository.getUtilisateurActuelId()
+        return rassemblerTousLesElements().mapIndexed { index, element ->
+            ElementTableauBdd(
+                tableauId = tableauId,
+                auteurId = auteurActuel,
+                typeElement = element.typeElement,
+                couleurHex = element.couleurHex,
+                epaisseur = element.epaisseur,
+                zIndex = index,
+                proprietes = ProprietesTraitBdd(
+                    points = element.points.map { listOf(it.x, it.y) },
+                    urlImage = element.urlImage
+                )
+            )
+        }
+    }
+
+    // --- Actions de dessin & déplacement ---
     private fun estOutilDeTraceActif(): Boolean {
         return outilSelectionne == OutilDessin.CRAYON ||
                 outilSelectionne == OutilDessin.RECTANGLE ||
@@ -329,6 +458,45 @@ class TableauViewModel(
     }
 
     fun demarrerForme(ratio: Offset) {
+        if (outilSelectionne == OutilDessin.DEPLACER) {
+            // Rapatrie d'abord les images des collaborateurs dans mesElements pour pouvoir aussi les bouger
+            val idsAutresImages = elementsAutres.filter { it.value.typeElement == "image" }.keys.toList()
+            idsAutresImages.forEach { idCollab ->
+                elementsAutres.remove(idCollab)?.let { elCollab ->
+                    mesElements.add(
+                        ElementDessine(
+                            id = idCollab,
+                            typeElement = elCollab.typeElement,
+                            points = elCollab.points.toList(),
+                            couleurHex = elCollab.couleurHex,
+                            epaisseur = elCollab.epaisseur,
+                            urlImage = elCollab.urlImage
+                        )
+                    )
+                }
+            }
+
+            // Cherche l'élément le plus au-dessus (en priorité les images, puis formes) sous le doigt
+            val indexTrouve = mesElements.indexOfLast { el ->
+                if (el.points.size < 2) false
+                else if (el.typeElement == "image" || el.typeElement == "rectangle" || el.typeElement == "cercle") {
+                    val minX = minOf(el.points[0].x, el.points[1].x) - 0.02f
+                    val maxX = maxOf(el.points[0].x, el.points[1].x) + 0.02f
+                    val minY = minOf(el.points[0].y, el.points[1].y) - 0.02f
+                    val maxY = maxOf(el.points[0].y, el.points[1].y) + 0.02f
+                    ratio.x in minX..maxX && ratio.y in minY..maxY
+                } else {
+                    false
+                }
+            }
+            if (indexTrouve != -1) {
+                indexElementDeplace = indexTrouve
+                dernierPointDeplacement = ratio
+                estAJour = false
+            }
+            return
+        }
+
         if (!estOutilDeTraceActif()) return
 
         elementActuelId = UUID.randomUUID().toString()
@@ -348,6 +516,28 @@ class TableauViewModel(
     }
 
     fun mettreAJourForme(ratio: Offset) {
+        if (outilSelectionne == OutilDessin.DEPLACER) {
+            val idx = indexElementDeplace ?: return
+            val precedent = dernierPointDeplacement ?: return
+            if (idx !in mesElements.indices) return
+
+            val dx = ratio.x - precedent.x
+            val dy = ratio.y - precedent.y
+            dernierPointDeplacement = ratio
+
+            val el = mesElements[idx]
+            val nouveauxPoints = el.points.map { pt ->
+                Offset(
+                    x = (pt.x + dx).coerceIn(0f, 1f),
+                    y = (pt.y + dy).coerceIn(0f, 1f)
+                )
+            }
+            val elMisAJour = el.copy(points = nouveauxPoints)
+            mesElements[idx] = elMisAJour
+            envoiDeplacementEnAttente = elMisAJour
+            return
+        }
+
         if (!estOutilDeTraceActif()) return
 
         if (outilSelectionne == OutilDessin.CRAYON) {
@@ -369,15 +559,42 @@ class TableauViewModel(
     }
 
     fun terminerForme() {
+        if (outilSelectionne == OutilDessin.DEPLACER) {
+            val idx = indexElementDeplace
+            if (idx != null && idx in mesElements.indices) {
+                val elFinal = mesElements[idx]
+                viewModelScope.launch {
+                    gestionnaireRealtime.envoyerPaquet(
+                        PaquetTraitDirect(
+                            traitId = elFinal.id,
+                            auteurId = monUtilisateurId,
+                            typeElement = elFinal.typeElement,
+                            couleurHex = elFinal.couleurHex,
+                            epaisseur = elFinal.epaisseur,
+                            points = elFinal.points.map { listOf(it.x, it.y) },
+                            urlImage = elFinal.urlImage,
+                            estTermine = true
+                        )
+                    )
+                }
+            }
+            indexElementDeplace = null
+            dernierPointDeplacement = null
+            envoiDeplacementEnAttente = null
+            return
+        }
+
         if (!estOutilDeTraceActif()) return
 
         val typeActuel = outilSelectionne.typeBdd
         val couleurActuelle = couleurSelectionneeHex
         val epaisseurActuelle = epaisseurSelectionnee
+        val idFinal = elementActuelId
 
         if (pointsEnCours.isNotEmpty()) {
             mesElements.add(
                 ElementDessine(
+                    id = idFinal.ifEmpty { UUID.randomUUID().toString() },
                     typeElement = typeActuel,
                     points = pointsEnCours.toList(),
                     couleurHex = couleurActuelle,
@@ -394,7 +611,6 @@ class TableauViewModel(
 
         pointsEnCours.clear()
         pointsEnAttente.clear()
-        val idFinal = elementActuelId
         elementActuelId = ""
 
         if (pointsFinaux.isNotEmpty() && idFinal.isNotEmpty()) {
@@ -418,6 +634,9 @@ class TableauViewModel(
         pointsEnCours.clear()
         pointsEnAttente.clear()
         elementActuelId = ""
+        indexElementDeplace = null
+        dernierPointDeplacement = null
+        envoiDeplacementEnAttente = null
     }
 
     // --- Effacement & Confirmations ---
@@ -487,7 +706,6 @@ class TableauViewModel(
         if (sauvegardeEnCours) return
         sauvegardeEnCours = true
         erreurSauvegarde = null
-
         viewModelScope.launch {
             try {
                 val lignesBdd = construireLignesBdd()
@@ -502,23 +720,6 @@ class TableauViewModel(
             } finally {
                 sauvegardeEnCours = false
             }
-        }
-    }
-
-    private fun construireLignesBdd(): List<ElementTableauBdd> {
-        val auteurActuel = authRepository.getUtilisateurActuelId()
-        return rassemblerTousLesElements().mapIndexed { index, element ->
-            ElementTableauBdd(
-                tableauId = tableauId,
-                auteurId = auteurActuel,
-                typeElement = element.typeElement,
-                couleurHex = element.couleurHex,
-                epaisseur = element.epaisseur,
-                zIndex = index,
-                proprietes = ProprietesTraitBdd(
-                    points = element.points.map { listOf(it.x, it.y) }
-                )
-            )
         }
     }
 
