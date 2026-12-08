@@ -47,7 +47,7 @@ class GestionnaireRealtime(
             }
         }
 
-        // 1. Réception des traits et formes en direct
+        // Réception des traits et formes en direct
         nouveauCanal.broadcastFlow<PaquetTraitDirect>(event = "trait_direct")
             .onEach { paquet ->
                 Log.d("RealtimeTableau", "REÇU trait_direct (${paquet.typeElement}, ${paquet.points.size} pts) de ${paquet.auteurId}")
@@ -60,7 +60,7 @@ class GestionnaireRealtime(
             .catch { e -> Log.e("RealtimeTableau", "Erreur flux trait_direct", e) }
             .launchIn(scope)
 
-        // 2. Réception du statut de sauvegarde globale
+        // Réception du statut de sauvegarde globale
         nouveauCanal.broadcastFlow<PaquetStatutSauvegarde>(event = "etat_sauvegarde")
             .onEach { statut ->
                 Log.d("RealtimeTableau", "REÇU etat_sauvegarde = ${statut.estAJour} de ${statut.auteurId}")
@@ -73,7 +73,7 @@ class GestionnaireRealtime(
             .catch { e -> Log.e("RealtimeTableau", "Erreur flux etat_sauvegarde", e) }
             .launchIn(scope)
 
-        // 3. Réception de l'effacement complet du tableau
+        // Réception de l'effacement complet du tableau
         nouveauCanal.broadcastFlow<PaquetEffacementTableau>(event = "effacer_tableau")
             .onEach { paquet ->
                 Log.d("RealtimeTableau", "REÇU effacer_tableau de ${paquet.auteurId}")
@@ -86,7 +86,7 @@ class GestionnaireRealtime(
             .catch { e -> Log.e("RealtimeTableau", "Erreur flux effacer_tableau", e) }
             .launchIn(scope)
 
-        // 4. Réception d'une demande d'état initial par un nouvel arrivant
+        // Réception d'une demande d'état initial par un nouvel arrivant
         nouveauCanal.broadcastFlow<PaquetDemandeEtatInitial>(event = "demande_etat_initial")
             .onEach { demande ->
                 Log.d("RealtimeTableau", "REÇU demande_etat_initial de ${demande.demandeurId}")
@@ -99,7 +99,7 @@ class GestionnaireRealtime(
             .catch { e -> Log.e("RealtimeTableau", "Erreur flux demande_etat_initial", e) }
             .launchIn(scope)
 
-        // 5. Réception de l'état complet envoyé par un collaborateur déjà présent
+        // Réception de l'état complet envoyé par un collaborateur déjà présent
         nouveauCanal.broadcastFlow<PaquetEtatInitialComplet>(event = "etat_initial_complet")
             .onEach { etat ->
                 Log.d("RealtimeTableau", "REÇU etat_initial_complet (${etat.traits.size} éléments) de ${etat.expediteurId}")
