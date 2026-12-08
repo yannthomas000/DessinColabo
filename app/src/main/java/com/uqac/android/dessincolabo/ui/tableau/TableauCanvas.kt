@@ -7,11 +7,18 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -27,22 +34,22 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.toColorInt
+import com.uqac.android.dessincolabo.data.ElementCollaborateurEnCours
+import com.uqac.android.dessincolabo.data.ElementDessine
+import com.uqac.android.dessincolabo.data.EtatCameraTableau
+import com.uqac.android.dessincolabo.data.HAUTEUR_TABLEAU_FACTEUR
+import com.uqac.android.dessincolabo.data.LARGEUR_TABLEAU_FACTEUR
+import com.uqac.android.dessincolabo.data.OutilDessin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.URL
 import kotlin.math.abs
-
-import com.uqac.android.dessincolabo.data.EtatCameraTableau
-import com.uqac.android.dessincolabo.data.OutilDessin
-import com.uqac.android.dessincolabo.data.ElementCollaborateurEnCours
-import com.uqac.android.dessincolabo.data.ElementDessine
-import com.uqac.android.dessincolabo.data.HAUTEUR_TABLEAU_FACTEUR
-import com.uqac.android.dessincolabo.data.LARGEUR_TABLEAU_FACTEUR
 
 @Composable
 fun TableauCanvas(
@@ -67,6 +74,12 @@ fun TableauCanvas(
         (mesElements.mapNotNull { it.urlImage } +
                 elementsAutres.values.mapNotNull { it.urlImage }).distinct()
     }
+    val cameraAJour by rememberUpdatedState(camera)
+    val onDebutGesteAJour by rememberUpdatedState(onDebutGeste)
+    val onMouvementGesteAJour by rememberUpdatedState(onMouvementGeste)
+    val onFinGesteAJour by rememberUpdatedState(onFinGeste)
+    val onAnnulerGesteAJour by rememberUpdatedState(onAnnulerGeste)
+    val onChangerCameraAJour by rememberUpdatedState(onChangerCamera)
 
     LaunchedEffect(urlsAcharger) {
         urlsAcharger.forEach { url ->
@@ -92,108 +105,147 @@ fun TableauCanvas(
             cacheImages.size +
             (indexElementActif ?: -1)
 
-    Canvas(
+    val density = LocalDensity.current
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .graphicsLayer {
-                scaleX = camera.zoom
-                scaleY = camera.zoom
-                translationX = camera.decalage.x
-                translationY = camera.decalage.y
-                transformOrigin = TransformOrigin(0f, 0f)
-            }
-            .background(Color.White)
-            .pointerInput(cleGestes, camera) {
-                awaitEachGesture {
-                    val premierContact = awaitFirstDown(requireUnconsumed = false)
-                    val w = size.width.toFloat() * LARGEUR_TABLEAU_FACTEUR
-                    val h = size.height.toFloat() * HAUTEUR_TABLEAU_FACTEUR
-                    if (w <= 0f || h <= 0f) return@awaitEachGesture
+            .background(Color(0xFFE2E8F0))
+    ) {
+        val largeurEcranPx = with(density) { maxWidth.toPx() }
+        val hauteurEcranPx = with(density) { maxHeight.toPx() }
 
-                    fun versRatioGrandTableau(posEcran: Offset): Offset {
-                        val xFeuille = (posEcran.x - camera.decalage.x) / camera.zoom
-                        val yFeuille = (posEcran.y - camera.decalage.y) / camera.zoom
-                        return Offset(
-                            x = (xFeuille / w).coerceIn(0f, 1f),
-                            y = (yFeuille / h).coerceIn(0f, 1f)
-                        )
-                    }
+        val largeurTotalePx = largeurEcranPx * LARGEUR_TABLEAU_FACTEUR
+        val hauteurTotalePx = hauteurEcranPx * HAUTEUR_TABLEAU_FACTEUR
+        val largeurTotaleDp = with(density) { largeurTotalePx.toDp() }
+        val hauteurTotaleDp = with(density) { hauteurTotalePx.toDp() }
 
-                    var modeDeuxDoigts = false
-                    var zoomCourant = camera.zoom
-                    var decalageCourant = camera.decalage
+        Box(
+            contentAlignment = Alignment.TopStart,
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(cleGestes, largeurTotalePx, hauteurTotalePx) {
+                    awaitEachGesture {
+                        val premierContact = awaitFirstDown(requireUnconsumed = false)
+                        if (largeurTotalePx <= 0f || hauteurTotalePx <= 0f) return@awaitEachGesture
 
-                    onDebutGeste(versRatioGrandTableau(premierContact.position))
+                        var modeDeuxDoigts = false
+                        var zoomCourant = cameraAJour.zoom
+                        var decalageCourant = cameraAJour.decalage
 
-                    do {
-                        val event = awaitPointerEvent()
-                        val touchesActives = event.changes.filter { it.pressed }
-
-                        if (touchesActives.size >= 2) {
-                            if (!modeDeuxDoigts) {
-                                modeDeuxDoigts = true
-                                onAnnulerGeste()
-                            }
-                            zoomCourant = (zoomCourant * event.calculateZoom()).coerceIn(0.4f, 4.0f)
-                            decalageCourant += event.calculatePan()
-                            onChangerCamera(EtatCameraTableau(zoom = zoomCourant, decalage = decalageCourant))
-                            event.changes.forEach { it.consume() }
-                        } else if (touchesActives.size == 1 && !modeDeuxDoigts) {
-                            val changement = touchesActives.first()
-                            changement.consume()
-                            onMouvementGeste(versRatioGrandTableau(changement.position))
+                        fun bornerDecalage(dec: Offset, zoom: Float): Offset {
+                            val minX = largeurEcranPx - (largeurTotalePx * zoom) - 120f
+                            val maxX = 120f
+                            val minY = hauteurEcranPx - (hauteurTotalePx * zoom) - 120f
+                            val maxY = 120f
+                            return Offset(
+                                x = dec.x.coerceIn(minOf(minX, maxX), maxOf(minX, maxX)),
+                                y = dec.y.coerceIn(minOf(minY, maxY), maxOf(minY, maxY))
+                            )
                         }
-                    } while (event.changes.any { it.pressed })
 
-                    if (!modeDeuxDoigts) {
-                        onFinGeste()
+                        fun versRatioGrandTableau(posEcran: Offset): Offset {
+                            val xFeuille = (posEcran.x - decalageCourant.x) / zoomCourant
+                            val yFeuille = (posEcran.y - decalageCourant.y) / zoomCourant
+                            return Offset(
+                                x = (xFeuille / largeurTotalePx).coerceIn(0f, 1f),
+                                y = (yFeuille / hauteurTotalePx).coerceIn(0f, 1f)
+                            )
+                        }
+
+                        onDebutGesteAJour(versRatioGrandTableau(premierContact.position))
+
+                        do {
+                            val event = awaitPointerEvent()
+                            val touchesActives = event.changes.filter { it.pressed }
+
+                            if (touchesActives.size >= 2) {
+                                if (!modeDeuxDoigts) {
+                                    modeDeuxDoigts = true
+                                    onAnnulerGesteAJour()
+                                }
+                                zoomCourant = (zoomCourant * event.calculateZoom()).coerceIn(0.35f, 4.0f)
+                                decalageCourant = bornerDecalage(
+                                    decalageCourant + event.calculatePan(),
+                                    zoomCourant
+                                )
+                                onChangerCameraAJour(
+                                    EtatCameraTableau(
+                                        zoom = zoomCourant,
+                                        decalage = decalageCourant
+                                    )
+                                )
+                                event.changes.forEach { it.consume() }
+                            } else if (touchesActives.size == 1 && !modeDeuxDoigts) {
+                                val changement = touchesActives.first()
+                                changement.consume()
+                                onMouvementGesteAJour(versRatioGrandTableau(changement.position))
+                            }
+                        } while (event.changes.any { it.pressed })
+
+                        if (!modeDeuxDoigts) {
+                            onFinGesteAJour()
+                        }
                     }
                 }
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .wrapContentSize(align = Alignment.TopStart, unbounded = true)
+                    .size(width = largeurTotaleDp, height = hauteurTotaleDp)
+                    .graphicsLayer {
+                        scaleX = camera.zoom
+                        scaleY = camera.zoom
+                        translationX = camera.decalage.x
+                        translationY = camera.decalage.y
+                        transformOrigin = TransformOrigin(0f, 0f)
+                    }
+                    .background(Color.White)
+            ) {
+                @Suppress("UNUSED_EXPRESSION")
+                versionElements
+
+                val largeurTotale = size.width
+                val hauteurTotale = size.height
+
+                dessinerGrilleTableau(largeurTotale, hauteurTotale)
+
+                elementsAutres.values.forEach { elCollab ->
+                    dessinerElementNormalise(
+                        typeElement = elCollab.typeElement,
+                        ratios = elCollab.points,
+                        couleur = convertirHexEnCouleur(elCollab.couleurHex),
+                        epaisseur = elCollab.epaisseur,
+                        largeurTableau = largeurTotale,
+                        hauteurTableau = hauteurTotale,
+                        imageBitmap = elCollab.urlImage?.let { cacheImages[it] }
+                    )
+                }
+
+                mesElements.forEachIndexed { index, el ->
+                    dessinerElementNormalise(
+                        typeElement = el.typeElement,
+                        ratios = el.points,
+                        couleur = convertirHexEnCouleur(el.couleurHex),
+                        epaisseur = el.epaisseur,
+                        largeurTableau = largeurTotale,
+                        hauteurTableau = hauteurTotale,
+                        imageBitmap = el.urlImage?.let { cacheImages[it] },
+                        afficherPoigneesImage = (outilActif == OutilDessin.DEPLACER && el.typeElement == "image") ||
+                                index == indexElementActif
+                    )
+                }
+
+                dessinerElementNormalise(
+                    typeElement = outilActif.typeBdd,
+                    ratios = pointsEnCours,
+                    couleur = convertirHexEnCouleur(couleurActuelleHex),
+                    epaisseur = epaisseurActuelle,
+                    largeurTableau = largeurTotale,
+                    hauteurTableau = hauteurTotale
+                )
             }
-    ) {
-        @Suppress("UNUSED_EXPRESSION")
-        versionElements
-
-        val largeurTotale = size.width * LARGEUR_TABLEAU_FACTEUR
-        val hauteurTotale = size.height * HAUTEUR_TABLEAU_FACTEUR
-
-        // Grille légère sur toute la surface étendue + contour du grand tableau
-        dessinerGrilleTableau(largeurTotale, hauteurTotale)
-
-        elementsAutres.values.forEach { elCollab ->
-            dessinerElementNormalise(
-                typeElement = elCollab.typeElement,
-                ratios = elCollab.points,
-                couleur = convertirHexEnCouleur(elCollab.couleurHex),
-                epaisseur = elCollab.epaisseur,
-                largeurTableau = largeurTotale,
-                hauteurTableau = hauteurTotale,
-                imageBitmap = elCollab.urlImage?.let { cacheImages[it] }
-            )
         }
-
-        mesElements.forEachIndexed { index, el ->
-            dessinerElementNormalise(
-                typeElement = el.typeElement,
-                ratios = el.points,
-                couleur = convertirHexEnCouleur(el.couleurHex),
-                epaisseur = el.epaisseur,
-                largeurTableau = largeurTotale,
-                hauteurTableau = hauteurTotale,
-                imageBitmap = el.urlImage?.let { cacheImages[it] },
-                afficherPoigneesImage = (outilActif == OutilDessin.DEPLACER && el.typeElement == "image") ||
-                        index == indexElementActif
-            )
-        }
-
-        dessinerElementNormalise(
-            typeElement = outilActif.typeBdd,
-            ratios = pointsEnCours,
-            couleur = convertirHexEnCouleur(couleurActuelleHex),
-            epaisseur = epaisseurActuelle,
-            largeurTableau = largeurTotale,
-            hauteurTableau = hauteurTotale
-        )
     }
 }
 
@@ -219,10 +271,10 @@ private fun DrawScope.dessinerGrilleTableau(largeur: Float, hauteur: Float) {
         y += pas
     }
     drawRect(
-        color = Color(0xFFCBD5E1),
+        color = Color(0xFF94A3B8),
         topLeft = Offset.Zero,
         size = Size(largeur, hauteur),
-        style = Stroke(width = 2.dp.toPx())
+        style = Stroke(width = 3.dp.toPx())
     )
 }
 
@@ -272,7 +324,6 @@ private fun DrawScope.dessinerElementNormalise(
                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
                     )
                 )
-                // Poignée de redimensionnement en bas à droite
                 val rayonPoignee = 10.dp.toPx()
                 val coinBasDroit = Offset(gauche + largeur, haut + hauteur)
                 drawCircle(color = Color.White, radius = rayonPoignee, center = coinBasDroit)
