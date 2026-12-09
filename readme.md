@@ -12,7 +12,7 @@ Application Android de tableau blanc collaboratif en temps réel développée en
 * **Déconnexion** rapide depuis l'écran d'accueil.
 
 ### Gestion des tableaux
-* **Grille des tableaux** (`EcranAccueil`, `AccueilViewModel`) affichant un aperçu visuel, la date de dernière modification et les avatars des collaborateurs.
+* **Grille des tableaux** (`EcranAccueil`, `AccueilViewModel`) affichant la date de dernière modification.
 * **Création de nouveaux tableaux** collaboratifs via une boîte de dialogue dédiée.
 * **Actualisation** manuelle de la liste des tableaux.
 
