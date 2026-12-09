@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.withContext
+import com.uqac.android.dessincolabo.data.PaquetSuppressionElement
 
 class GestionnaireRealtime(
     private val tableauId: String,
@@ -27,6 +28,7 @@ class GestionnaireRealtime(
     private val onPaquetRecu: (PaquetTraitDirect) -> Unit,
     private val onStatutSauvegardeRecu: (Boolean) -> Unit,
     private val onEffacementRecu: () -> Unit,
+    private val onSuppressionElementRecue: (String) -> Unit,
     private val onDemandeEtatInitialRecue: (String) -> Unit,
     private val onEtatInitialCompletRecu: (PaquetEtatInitialComplet) -> Unit
 ) {
@@ -112,6 +114,18 @@ class GestionnaireRealtime(
             .catch { e -> Log.e("RealtimeTableau", "Erreur flux etat_initial_complet", e) }
             .launchIn(scope)
 
+        nouveauCanal.broadcastFlow<PaquetSuppressionElement>(event = "supprimer_element")
+            .onEach { paquet ->
+                Log.d("RealtimeTableau", "REÇU supprimer_element (${paquet.elementId}) de ${paquet.auteurId}")
+                if (paquet.auteurId != monUtilisateurId) {
+                    withContext(Dispatchers.Main) {
+                        onSuppressionElementRecue(paquet.elementId)
+                    }
+                }
+            }
+            .catch { e -> Log.e("RealtimeTableau", "Erreur flux supprimer_element", e) }
+            .launchIn(scope)
+
         nouveauCanal.subscribe(blockUntilSubscribed = true)
         canal = nouveauCanal
         Log.i("RealtimeTableau", "CONNECTÉ au tableau '$nomTableau' (canal=$nomCanal)")
@@ -185,5 +199,20 @@ class GestionnaireRealtime(
         canal?.unsubscribe()
         canal = null
         Log.i("RealtimeTableau", "DÉCONNECTÉ du tableau '$nomTableau'")
+    }
+
+    suspend fun diffuserSuppressionElement(elementId: String) {
+        try {
+            canal?.broadcast(
+                event = "supprimer_element",
+                message = PaquetSuppressionElement(
+                    auteurId = monUtilisateurId,
+                    elementId = elementId
+                )
+            )
+            Log.d("RealtimeTableau", "ENVOI supprimer_element ($elementId)")
+        } catch (e: Exception) {
+            Log.e("RealtimeTableau", "Erreur diffusion suppression élément", e)
+        }
     }
 }

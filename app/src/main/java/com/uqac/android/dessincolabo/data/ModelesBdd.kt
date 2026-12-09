@@ -68,3 +68,9 @@ data class PaquetEtatInitialComplet(
     val estAJour: Boolean,
     val traits: List<List<List<Float>>> // Liste de traits -> Liste de points -> [x, y]
 )
+
+@Serializable
+data class PaquetSuppressionElement(
+    val auteurId: String,
+    val elementId: String
+)

@@ -101,6 +101,7 @@ fun TableauCanvas(
 
     val versionElements = mesElements.size +
             pointsEnCours.size +
+            elementsAutres.size +
             elementsAutres.values.sumOf { it.points.size } +
             cacheImages.size +
             (indexElementActif ?: -1)

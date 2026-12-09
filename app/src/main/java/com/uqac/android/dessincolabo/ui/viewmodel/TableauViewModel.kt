@@ -127,6 +127,9 @@ class TableauViewModel(
             viderElementsLocaux()
             estAJour = false
         },
+        onSuppressionElementRecue = { elementId ->
+            supprimerElementLocalement(elementId)
+        },
         onDemandeEtatInitialRecue = { _ -> envoyerEtatSiNonAJour() },
         onEtatInitialCompletRecu = { etat -> appliquerEtatInitialComplet(etat) }
     )
@@ -404,6 +407,10 @@ class TableauViewModel(
         outilSelectionne in listOf(OutilDessin.CRAYON, OutilDessin.RECTANGLE, OutilDessin.CERCLE)
 
     fun demarrerForme(ratio: Offset) {
+        if (outilSelectionne == OutilDessin.GOMME) {
+            gommerAuPoint(ratio)
+            return
+        }
         if (outilSelectionne == OutilDessin.DEPLACER) {
             demarrerModificationElement(ratio)
             return
@@ -427,6 +434,10 @@ class TableauViewModel(
     }
 
     fun mettreAJourForme(ratio: Offset) {
+        if (outilSelectionne == OutilDessin.GOMME) {
+            gommerAuPoint(ratio)
+            return
+        }
         if (outilSelectionne == OutilDessin.DEPLACER) {
             mettreAJourModificationElement(ratio)
             return
@@ -756,5 +767,90 @@ class TableauViewModel(
                 gestionnaireRealtime.deconnecter()
             } catch (_: Exception) { }
         }
+    }
+
+    private fun supprimerElementLocalement(elementId: String) {
+        val retireLocal = mesElements.removeAll { it.id == elementId }
+        val retireCollab = elementsAutres.remove(elementId) != null
+        if (retireLocal || retireCollab) {
+            estAJour = false
+        }
+    }
+
+    private fun gommerAuPoint(ratio: Offset) {
+        // 1. Chercher d'abord dans mesElements (du plus récent au plus ancien)
+        val cibleLocale = mesElements.asReversed().firstOrNull { el ->
+            toucheElement(ratio, el.typeElement, el.points)
+        }
+        if (cibleLocale != null) {
+            mesElements.remove(cibleLocale)
+            estAJour = false
+            viewModelScope.launch {
+                gestionnaireRealtime.diffuserSuppressionElement(cibleLocale.id)
+            }
+            return
+        }
+
+        // 2. Sinon chercher dans elementsAutres (clé de la map = traitId / elementId)
+        val cibleCollabEntry = elementsAutres.entries.toList().asReversed().firstOrNull { (_, el) ->
+            toucheElement(ratio, el.typeElement, el.points)
+        }
+        if (cibleCollabEntry != null) {
+            val idASupprimer = cibleCollabEntry.key
+            elementsAutres.remove(idASupprimer)
+            estAJour = false
+            viewModelScope.launch {
+                gestionnaireRealtime.diffuserSuppressionElement(idASupprimer)
+            }
+        }
+    }
+
+    private fun toucheElement(point: Offset, typeElement: String, points: List<Offset>): Boolean {
+        if (points.isEmpty()) return false
+        val marge = 0.02f
+
+        return when (typeElement) {
+            "rectangle", "image" -> {
+                if (points.size < 2) return false
+                val minX = minOf(points[0].x, points[1].x) - marge
+                val maxX = maxOf(points[0].x, points[1].x) + marge
+                val minY = minOf(points[0].y, points[1].y) - marge
+                val maxY = maxOf(points[0].y, points[1].y) + marge
+                point.x in minX..maxX && point.y in minY..maxY
+            }
+            "cercle" -> {
+                if (points.size < 2) return false
+                val cx = (points[0].x + points[1].x) / 2f
+                val cy = (points[0].y + points[1].y) / 2f
+                val rx = (abs(points[1].x - points[0].x) / 2f + marge).coerceAtLeast(0.01f)
+                val ry = (abs(points[1].y - points[0].y) / 2f + marge).coerceAtLeast(0.01f)
+                val dx = (point.x - cx) / rx
+                val dy = (point.y - cy) / ry
+                (dx * dx + dy * dy) <= 1.0f
+            }
+            else -> {
+                // Trait à main levée (crayon)
+                if (points.size == 1) {
+                    return hypot(point.x - points[0].x, point.y - points[0].y) <= marge
+                }
+                for (i in 0 until points.size - 1) {
+                    if (distancePointSegment(point, points[i], points[i + 1]) <= marge) {
+                        return true
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    private fun distancePointSegment(p: Offset, a: Offset, b: Offset): Float {
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        val longueurCarree = dx * dx + dy * dy
+        if (longueurCarree == 0f) return hypot(p.x - a.x, p.y - a.y)
+        val t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / longueurCarree).coerceIn(0f, 1f)
+        val projX = a.x + t * dx
+        val projY = a.y + t * dy
+        return hypot(p.x - projX, p.y - projY)
     }
 }

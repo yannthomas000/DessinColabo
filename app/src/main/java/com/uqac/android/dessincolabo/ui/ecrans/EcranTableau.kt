@@ -96,6 +96,16 @@ fun EcranTableau(
         }
     }
 
+    LaunchedEffect(viewModel.outilSelectionne) {
+        if (viewModel.outilSelectionne == OutilDessin.DEPLACER || viewModel.outilSelectionne == OutilDessin.GOMME) {
+            afficherIndicationOutil = true
+            delay(3000L)
+            afficherIndicationOutil = false
+        } else {
+            afficherIndicationOutil = false
+        }
+    }
+
     val lanceurGalerie = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -180,7 +190,7 @@ fun EcranTableau(
                 }
             }
 
-            if (afficherIndicationOutil && viewModel.outilSelectionne == OutilDessin.DEPLACER) {
+            if (afficherIndicationOutil && (viewModel.outilSelectionne == OutilDessin.DEPLACER || viewModel.outilSelectionne == OutilDessin.GOMME)) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f),
@@ -190,7 +200,11 @@ fun EcranTableau(
                         .padding(top = 12.dp)
                 ) {
                     Text(
-                        text = "Glissez une image pour la déplacer • Tirez le rond en bas à droite pour redimensionner",
+                        text = if (viewModel.outilSelectionne == OutilDessin.GOMME) {
+                            "Touchez ou glissez sur une forme, un trait ou une image pour l'effacer"
+                        } else {
+                            "Glissez une image pour la déplacer • Tirez le rond en bas à droite pour redimensionner"
+                        },
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,

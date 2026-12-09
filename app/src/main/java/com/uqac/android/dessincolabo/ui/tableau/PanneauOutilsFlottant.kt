@@ -51,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.filled.AutoFixNormal
 
 import com.uqac.android.dessincolabo.data.OutilDessin
 
@@ -348,5 +349,10 @@ private fun IconeOutil(outil: OutilDessin, teinte: Color) {
                 style = Stroke(width = stroke, cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
         }
+        OutilDessin.GOMME -> Icon(
+            imageVector = Icons.Default.AutoFixNormal,
+            contentDescription = outil.libelle,
+            tint = teinte
+        )
     }
 }

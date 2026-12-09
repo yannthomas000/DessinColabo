@@ -25,7 +25,8 @@ enum class OutilDessin(
     RECTANGLE("Rectangle", "rectangle", aBesoinCouleur = true, aBesoinEpaisseur = true),
     CERCLE("Rond", "cercle", aBesoinCouleur = true, aBesoinEpaisseur = true),
     DEPLACER("Bouger", "deplacer", aBesoinCouleur = false, aBesoinEpaisseur = false),
-    IMAGE("Image", "image", aBesoinCouleur = false, aBesoinEpaisseur = false)
+    IMAGE("Image", "image", aBesoinCouleur = false, aBesoinEpaisseur = false),
+    GOMME("Gomme", "gomme", aBesoinCouleur = false, aBesoinEpaisseur = false),
 }
 
 data class ElementDessine(
